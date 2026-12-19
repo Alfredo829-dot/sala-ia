@@ -19,6 +19,9 @@ export const GEMINI_DEFAULT_MODELS = [
   "gemini-3.5-flash"
 ];
 
+// Modelos de Groq que aceptan imágenes (visión)
+export const GROQ_VISION_MODELS = ["qwen/qwen3.8-27b"];
+
 export const OPENROUTER_DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 
 let groqCursor = 0;
@@ -128,7 +131,7 @@ function cleanText(t) {
     .trim();
 }
 
-async function callGroq(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+async function callGroq(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, images = null) {
   const t0 = performance.now();
   const res = await fetchWithTimeout(
     "https://api.groq.com/openai/v1/chat/completions",
@@ -139,13 +142,18 @@ async function callGroq(key, keyLabel, model, systemPrompt, userPrompt, maxToken
         model,
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
+          {
+            role: "user",
+            content: images && images.length
+              ? [{ type: "text", text: userPrompt }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))]
+              : userPrompt
+          }
         ],
         temperature,
         max_tokens: maxTokens
       })
     },
-    25_000,
+    images && images.length ? 45_000 : 25_000,
     signal
   );
   const latencyMs = Math.round(performance.now() - t0);
@@ -164,7 +172,7 @@ async function callGroq(key, keyLabel, model, systemPrompt, userPrompt, maxToken
   return { text, provider: "groq", keyLabel, model, latencyMs };
 }
 
-async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, images = null) {
   const t0 = performance.now();
   const cleanModel = model.replace(/^models\//, "");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
@@ -179,7 +187,7 @@ async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTok
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        contents: [{ role: "user", parts: [{ text: userPrompt }, ...geminiImageParts(images)] }],
         generationConfig
       })
     },
@@ -192,7 +200,7 @@ async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTok
     const msg = data?.error?.message || "Gemini HTTP " + res.status;
     if (useThinking && res.status === 400 && !/no longer available|not found/i.test(msg)) {
       geminiNoThinking.add(cleanModel);
-      return callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+      return callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, images);
     }
     const err = new Error(msg);
     err.status = res.status;
@@ -209,8 +217,12 @@ async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTok
   return { text, provider: "gemini", keyLabel, model: cleanModel, latencyMs };
 }
 
-async function callOpenRouter(key, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+async function callOpenRouter(key, model, systemPrompt, userPrompt, maxTokens, temperature, signal, images = null) {
   const t0 = performance.now();
+  // OpenRouter usa el mismo formato multimodal que OpenAI
+  const orUserContent = images && images.length
+    ? [{ type: "text", text: userPrompt }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))]
+    : userPrompt;
   const res = await fetchWithTimeout(
     "https://openrouter.ai/api/v1/chat/completions",
     {
@@ -225,13 +237,13 @@ async function callOpenRouter(key, model, systemPrompt, userPrompt, maxTokens, t
         model: model || OPENROUTER_DEFAULT_MODEL,
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
+          { role: "user", content: orUserContent }
         ],
         temperature,
         max_tokens: maxTokens
       })
     },
-    30_000,
+    images && images.length ? 50_000 : 30_000,
     signal
   );
   const latencyMs = Math.round(performance.now() - t0);
@@ -248,6 +260,16 @@ async function callOpenRouter(key, model, systemPrompt, userPrompt, maxTokens, t
     throw err;
   }
   return { text, provider: "openrouter", keyLabel: "OpenRouter", model: model || OPENROUTER_DEFAULT_MODEL, latencyMs };
+}
+
+function geminiImageParts(images) {
+  if (!images || !images.length) return [];
+  const out = [];
+  for (const url of images) {
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(url || "");
+    if (m) out.push({ inlineData: { mimeType: m[1], data: m[2] } });
+  }
+  return out;
 }
 
 function buildProviderOrder(preferred) {
@@ -277,8 +299,11 @@ export async function generateCompletion({
   maxTokens = 320,
   temperature = 0.9,
   signal = null,
-  preferredProvider = null
+  preferredProvider = null,
+  images = null
 }) {
+  const hasImages = Array.isArray(images) && images.length > 0;
+  const imgs = hasImages ? images.slice(-2) : null;
   const keys = loadApiKeys();
   if (keys.groqKeys.length === 0 && keys.geminiKeys.length === 0 && !keys.openRouterKey) {
     const e = new Error("Todavía no tienes llaves. Toca ⚙️ Ajustes y pega tus llaves gratis de Groq o Gemini.");
@@ -308,9 +333,10 @@ export async function generateCompletion({
             earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(keyId));
             continue;
           }
-          for (const model of GROQ_DEFAULT_MODELS) {
+          const groqModels = hasImages ? GROQ_VISION_MODELS : GROQ_DEFAULT_MODELS;
+          for (const model of groqModels) {
             try {
-              return await callGroq(keys.groqKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+              return await callGroq(keys.groqKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
             } catch (err) {
               if (isCancel(err, signal)) throw err;
               if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
@@ -336,7 +362,7 @@ export async function generateCompletion({
           }
           for (const model of GEMINI_DEFAULT_MODELS) {
             try {
-              return await callGemini(keys.geminiKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+              return await callGemini(keys.geminiKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
             } catch (err) {
               if (isCancel(err, signal)) throw err;
               if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
@@ -354,7 +380,7 @@ export async function generateCompletion({
           continue;
         }
         try {
-          return await callOpenRouter(keys.openRouterKey, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal);
+          return await callOpenRouter(keys.openRouterKey, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
         } catch (err) {
           if (isCancel(err, signal)) throw err;
           if (pass === 0) errors.push(`OpenRouter: ${err.message}`);
@@ -420,4 +446,130 @@ export async function testAllKeys() {
     }
   }
   return results;
+}
+
+
+/* ---------------- Búsqueda web con IA (herramienta "buscar") ---------------- */
+
+const SEARCH_PROMPT =
+  "Eres un buscador. Investiga en internet y responde en español con datos concretos y actuales sobre la consulta. " +
+  "Da de 3 a 6 datos breves (cifras, fechas, nombres) y menciona la fuente cuando la sepas. Si no encuentras algo, dilo. Máximo 120 palabras.";
+
+async function groqCompoundSearch(key, model, query, signal) {
+  const res = await fetchWithTimeout(
+    "https://api.groq.com/openai/v1/chat/completions",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: SEARCH_PROMPT },
+          { role: "user", content: query }
+        ],
+        temperature: 0.3,
+        max_tokens: 600
+      })
+    },
+    35_000,
+    signal
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || "Groq HTTP " + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  const msg = data?.choices?.[0]?.message || {};
+  const text = cleanText(msg.content);
+  if (!text) throw Object.assign(new Error("Sin resultados"), { status: 204 });
+  const sources = [];
+  for (const t of msg.executed_tools || []) {
+    const out = typeof t.output === "string" ? t.output : JSON.stringify(t.output || "");
+    for (const mm of out.matchAll(/https?:\/\/[^\s)\]"'>]+/g)) {
+      if (sources.length < 3 && !sources.includes(mm[0])) sources.push(mm[0]);
+    }
+  }
+  return { text, sources };
+}
+
+async function geminiSearch(key, model, query, signal) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SEARCH_PROMPT }] },
+        contents: [{ role: "user", parts: [{ text: query }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 700 }
+      })
+    },
+    35_000,
+    signal
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || "Gemini HTTP " + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  const cand = data?.candidates?.[0] || {};
+  const text = cleanText((cand.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join(""));
+  if (!text) throw Object.assign(new Error("Sin resultados"), { status: 204 });
+  const chunks = cand.groundingMetadata?.groundingChunks || [];
+  const sources = chunks.map((c) => c.web?.title || c.web?.uri).filter(Boolean).slice(0, 3);
+  return { text, sources, grounded: chunks.length > 0 };
+}
+
+let compoundUnavailable = false;
+let geminiSearchUnavailableUntil = 0;
+
+/**
+ * Búsqueda web en vivo con IA: Groq Compound -> Gemini con Google Search.
+ * Devuelve null si ninguna está disponible (el llamador usa Wikipedia).
+ */
+export async function aiWebSearch(query, signal = null) {
+  const keys = loadApiKeys();
+  if (!compoundUnavailable) {
+    for (let i = 0; i < keys.groqKeys.length; i++) {
+      if (isCoolingDown("groq_" + i)) continue;
+      for (const model of ["groq/compound-mini", "groq/compound"]) {
+        try {
+          const r = await groqCompoundSearch(keys.groqKeys[i], model, query, signal);
+          return { ...r, source: "Búsqueda web (Groq)" };
+        } catch (err) {
+          if (isCancel(err, signal)) throw err;
+          if (isModelError(err) || /does not exist|do not have access/i.test(err.message || "")) {
+            if (model === "groq/compound") compoundUnavailable = true;
+            continue;
+          }
+          break; // otra llave
+        }
+      }
+      if (compoundUnavailable) break;
+    }
+  }
+  if (Date.now() > geminiSearchUnavailableUntil) {
+    for (let i = 0; i < keys.geminiKeys.length; i++) {
+      if (isCoolingDown("gemini_" + i)) continue;
+      let quotaFails = 0;
+      for (const model of GEMINI_DEFAULT_MODELS.slice(0, 3)) {
+        try {
+          const r = await geminiSearch(keys.geminiKeys[i], model, query, signal);
+          return { text: r.text, sources: r.sources, source: "Google (Gemini)" };
+        } catch (err) {
+          if (isCancel(err, signal)) throw err;
+          if (isModelError(err)) continue;
+          if (err.status === 429) quotaFails++;
+          break;
+        }
+      }
+      if (quotaFails) geminiSearchUnavailableUntil = Date.now() + 10 * 60_000; // no gastar tiempo si no hay cuota de búsqueda
+      break;
+    }
+  }
+  return null;
 }

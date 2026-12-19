@@ -39,6 +39,8 @@ export function createRoomFromPreset(presetId, customName = "") {
     messages: [],
     summary: "",
     summaryUpto: 0,
+    board: [],
+    votes: [],
     turns: 0,
     rrIndex: 0,
     createdAt: now,
@@ -71,6 +73,8 @@ export function loadState() {
       r.rrIndex = Number(r.rrIndex) || 0;
       r.summary = r.summary || "";
       r.summaryUpto = Number(r.summaryUpto) || 0;
+      r.board = Array.isArray(r.board) ? r.board : [];
+      r.votes = Array.isArray(r.votes) ? r.votes : [];
     }
     if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
     return s;
@@ -79,22 +83,37 @@ export function loadState() {
   }
 }
 
+function allImageMessages(state) {
+  const out = [];
+  for (const r of state.rooms) for (const m of r.messages) if (m.image) out.push(m);
+  return out.sort((a, b) => (a.at || 0) - (b.at || 0));
+}
+
 export function saveState(state) {
-  try {
-    localStorage.setItem(STATE_KEY, JSON.stringify(state));
-    return true;
-  } catch (e) {
-    // Si se llena el almacenamiento, recorta mensajes viejos de salas no activas
+  const trySave = () => {
     try {
-      for (const r of state.rooms) {
-        if (r.id !== state.activeRoomId && r.messages.length > 60) r.messages = r.messages.slice(-60);
-      }
       localStorage.setItem(STATE_KEY, JSON.stringify(state));
       return true;
     } catch {
       return false;
     }
+  };
+  if (trySave()) return true;
+  // Si se llena el almacenamiento: primero quita las imágenes más viejas (el texto se conserva)
+  for (const m of allImageMessages(state)) {
+    delete m.image;
+    m.imageDropped = true;
+    if (trySave()) return true;
   }
+  // Luego recorta mensajes viejos de salas no activas
+  for (const r of state.rooms) {
+    if (r.id !== state.activeRoomId && r.messages.length > 60) r.messages = r.messages.slice(-60);
+  }
+  if (trySave()) return true;
+  // Último recurso: recorta la sala activa por la mitad
+  const active = getActiveRoom(state);
+  if (active && active.messages.length > 40) active.messages = active.messages.slice(-Math.floor(active.messages.length / 2));
+  return trySave();
 }
 
 export function getActiveRoom(state) {
@@ -154,10 +173,14 @@ export function roomToText(room, markdown = true) {
     if (m.role === "system") {
       lines.push(markdown ? `_${m.text}_` : `-- ${m.text} --`);
     } else if (m.role === "user") {
-      lines.push(markdown ? `**🙋 Alfredo (metió cuchara):** ${m.text}` : `Alfredo (metió cuchara): ${m.text}`);
+      const img = m.image || m.imageDropped ? " [📷 imagen]" : "";
+      lines.push((markdown ? `**🙋 Alfredo:** ${m.text}` : `Alfredo: ${m.text}`) + img);
     } else {
       const who = `${m.emoji || ""} ${m.name}`.trim();
       lines.push(markdown ? `**${who}:** ${m.text}` : `${who}: ${m.text}`);
+    }
+    if (m.role === "agent" && Array.isArray(m.tools)) {
+      for (const t of m.tools) lines.push(`  ${t.label}${t.detail ? " — " + t.detail : ""}${t.query ? ` “${t.query}”` : ""}`);
     }
     lines.push("");
   }

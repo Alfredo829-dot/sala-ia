@@ -2,13 +2,13 @@
 <html lang="es-MX">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0d14" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0a0c12" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Sala IA" />
-  <meta name="description" content="Pon a varios agentes de IA a platicar o debatir del tema que tú quieras, sin parar hasta que tú los detengas." />
+  <meta name="description" content="Pon a varios agentes de IA a platicar o debatir del tema que tú quieras, miren tus imágenes y usen herramientas, sin parar hasta que tú los detengas." />
   <title>Sala IA — Agentes platicando sin parar</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
@@ -18,36 +18,41 @@
 <body>
   <div id="app" class="app">
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-logo">💬</span>
-        <div class="brand-text">
-          <span class="brand-title">Sala IA</span>
-          <button class="room-switch" id="room-switch" data-action="go-history" title="Cambiar de sala">—</button>
-        </div>
+      <button class="room-pill" id="room-pill" data-action="open-rooms" title="Cambiar de sala">🍻</button>
+      <div class="topic-wrap">
+        <input id="topic-input" class="topic-input" type="text" maxlength="300" placeholder="Tema…" autocomplete="off" enterkeyhint="go" />
       </div>
-      <div class="top-actions">
-        <button class="pill install-pwa-btn" data-action="install-pwa" title="Instalar app">📲</button>
-        <button class="pill" data-action="go-settings" title="Ajustes y llaves"><span class="api-dot" id="api-dot"></span>⚙️</button>
-      </div>
+      <button class="icon-pill" data-action="open-pizarra" title="Pizarra y votaciones" aria-label="Pizarra">📝<span class="count-badge hidden" id="pizarra-badge">0</span></button>
+      <button class="icon-pill" data-action="open-settings" title="Ajustes" aria-label="Ajustes"><span class="api-dot" id="api-dot"></span>⚙️</button>
     </header>
-
-    <main class="views">
-      <section class="view" id="view-sala" data-view="sala"></section>
-      <section class="view hidden" id="view-agentes" data-view="agentes"></section>
-      <section class="view hidden" id="view-historial" data-view="historial"></section>
-      <section class="view hidden" id="view-ajustes" data-view="ajustes"></section>
-    </main>
-
-    <nav class="bottom-nav" id="bottom-nav">
-      <button class="bnav active" data-nav="sala"><span>💬</span><small>Sala</small></button>
-      <button class="bnav" data-nav="agentes"><span>🧑‍🤝‍🧑</span><small>Agentes</small></button>
-      <button class="bnav" data-nav="historial"><span>🗂️</span><small>Historial</small></button>
-      <button class="bnav" data-nav="ajustes"><span>⚙️</span><small>Ajustes</small></button>
-    </nav>
+    <div class="agent-bar" id="agent-bar"></div>
+    <main class="feed" id="messages"></main>
+    <button class="new-msgs-btn hidden" id="new-msgs" data-action="jump-bottom">↓ Nuevos</button>
   </div>
+
+  <div id="dock" class="dock">
+    <div class="dock-controls">
+      <button class="dbtn dbtn-start" data-action="start" id="btn-start">▶ Iniciar</button>
+      <button class="dbtn dbtn-pause" data-action="pause-resume" id="btn-pause">⏸ Pausar</button>
+      <button class="dbtn dbtn-stop" data-action="stop" id="btn-stop">⏹ Detener</button>
+      <button class="dbtn dbtn-step" data-action="step" id="btn-step" title="Un turno" aria-label="Un turno">⏭</button>
+    </div>
+    <div class="attach-preview hidden" id="attach-preview"></div>
+    <div class="composer">
+      <button class="cbtn cbtn-img" data-action="pick-image" title="Mandar imagen" aria-label="Mandar imagen">📷</button>
+      <input type="file" id="image-input" accept="image/*" class="hidden" />
+      <textarea id="intervene-text" rows="1" maxlength="800" placeholder="Escribe o mete cuchara..."></textarea>
+      <button class="cbtn cbtn-send" data-action="intervene" title="Enviar" aria-label="Enviar">➤</button>
+    </div>
+  </div>
+
+  <div id="sheet-backdrop" class="sheet-backdrop hidden" data-action="close-sheet"></div>
+  <aside id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></aside>
 
   <div id="modal-backdrop" class="modal-backdrop hidden" data-action="close-modal"></div>
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
+
+  <div id="lightbox" class="lightbox hidden" data-action="close-lightbox"><img id="lightbox-img" alt="Imagen" /></div>
   <div id="toasts" class="toasts"></div>
 
   <script type="module" src="js/ui.js"></script>
