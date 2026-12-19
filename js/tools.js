@@ -132,13 +132,61 @@ function norm(w) {
   return String(w || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9ñ ]/g, " ");
 }
 function keywords(q) {
-  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d{4}$/.test(w));
+  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d{4}$/.test(w) && !GENERIC.has(w));
+}
+// Palabras que casi cualquier consulta de datos trae y no distinguen el tema
+const GENERIC = new Set("actual actuales estimada estimado estimadas cuantos cuantas cuanto cuanta numero cifra cifras dato datos hoy actualmente pais mundo".split(" "));
+const SYN = { poblacion: ["demografia"], habitantes: ["demografia", "poblacion"], habitante: ["demografia", "poblacion"] };
+function variants(k) {
+  const base = [k];
+  if (k.endsWith("s") && k.length > 4) base.push(k.slice(0, -1));
+  for (const b of [...base]) for (const x of SYN[b] || []) base.push(x);
+  return base;
+}
+
+// Páginas probables por patrón ("población de México" -> "Demografía de México"), para que salgan aunque la búsqueda las ordene abajo
+function guessTitles(query, lang) {
+  const n = norm(query);
+  const out = [];
+  const demo = lang === "es" ? "Demografía de " : "Demographics of ";
+  const m = n.match(/(?:poblacion|habitantes|demografia)\s+(?:(?:actual|estimada|total)\s+)?(?:(?:de|del|en)\s+)?(?:la |el |los |las )?([a-zñ ]+?)(?:\s+\d{4}|\s+actual|\s+hoy|$)/);
+  if (m) {
+    const place = m[1].trim().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    if (place) out.push(demo + place);
+  }
+  const caps = []; void String(query).match(/\b[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\b/g) || [];
+  for (const c of caps) if (!STOP.has(norm(c)) && !GENERIC.has(norm(c))) out.push(c);
+  return [...new Set(out)].slice(0, 4);
+}
+
+async function guessPages(query, lang, signal) {
+  const titles = guessTitles(query, lang);
+  if (!titles.length) return [];
+  try {
+    const url = "https://" + lang + ".wikipedia.org/w/api.php?action=query&titles=" + encodeURIComponent(titles.join("|")) + "&redirects=1" +
+      "&prop=extracts&exintro=1&explaintext=1&exchars=600&format=json&origin=*";
+    const res = await fetch(url, { signal });
+    const data = await res.json();
+    return Object.values(data?.query?.pages || {})
+      .filter((pg) => !pg.missing && pg.extract)
+      .map((pg) => ({ title: pg.title, extract: stripHtml(pg.extract), score: 100, url: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(pg.title.replace(/ /g, "_")) }));
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    return [];
+  }
+}
+
+// Quita palabras de pregunta que desvían la búsqueda ("quién ganó" -> páginas que empiezan con "¿Quién...")
+function cleanQuery(q) {
+  const drop = new Set("quien quienes gano ganaron cual cuales dime dame saber".split(" "));
+  const words = String(q).replace(/[¿?¡!]/g, " ").split(/\s+/).filter((w) => w && !drop.has(norm(w).trim()));
+  return words.length ? words.join(" ") : q;
 }
 
 async function wikiSearch(query, lang, signal) {
   const sUrl =
-    `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}` +
-    `&srlimit=6&format=json&origin=*`;
+    `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery(query))}` +
+    `&srlimit=10&format=json&origin=*`;
   const sRes = await fetch(sUrl, { signal });
   if (!sRes.ok) throw new Error("Wikipedia HTTP " + sRes.status);
   const sData = await sRes.json();
@@ -166,13 +214,18 @@ async function wikiSearch(query, lang, signal) {
       let matched = 0;
       for (const k of kws) {
         let hit = false;
-        if (titleWords.includes(k)) { score += 3; hit = true; }
-        else if (nt.includes(k)) { score += 2; hit = true; }
-        if (ex.includes(k)) { score += 1; hit = true; }
+        const vs = variants(k);
+        if (vs.some((v) => titleWords.includes(v))) { score += 3; hit = true; }
+        else if (vs.some((v) => nt.includes(v))) { score += 2; hit = true; }
+        if (vs.some((v) => ex.includes(v))) { score += 1; hit = true; }
         if (hit) matched++;
       }
       // Premia las páginas que cubren más palabras de la consulta (ej. "población" + "México")
       if (kws.length > 1) score += matched * matched * 1.5;
+      // Penaliza títulos con muchas palabras ajenas a la consulta (ej. "Población migrante de México")
+      const kwAll = kws.flatMap(variants);
+      const extra = titleWords.filter((w) => w.length > 2 && !STOP.has(w) && !kwAll.some((k) => w.includes(k) || k.includes(w))).length;
+      score -= extra * 1.2;
       score -= h.index * 0.1;
       return { title: h.title, extract, score, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}` };
     })
@@ -203,12 +256,17 @@ export async function webSearch(query, signal = null) {
         pages = await wikiSearch(q, "en", signal);
         lang = "en";
       }
+      const guessed = await guessPages(q, lang, signal);
+      if (guessed.length) {
+        const seen = new Set(guessed.map((g) => g.title));
+        pages = [...guessed, ...pages.filter((pg) => !seen.has(pg.title))];
+      }
       if (pages.length) {
         result = {
           ok: true,
-          text: pages.map((p) => `• ${p.title}: ${p.extract}`).join("\n").slice(0, 1800),
+          text: pages.slice(0, 3).map((p) => `• ${p.title}: ${p.extract}`).join("\n").slice(0, 1800),
           source: `Wikipedia (${lang})`,
-          sources: pages.map((p) => p.url)
+          sources: pages.slice(0, 3).map((p) => p.url)
         };
       }
     } catch (e) {
