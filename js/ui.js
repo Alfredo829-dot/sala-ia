@@ -143,14 +143,11 @@ function renderSala() {
         <div class="agent-strip" id="agent-strip">${agentStripHtml(r)}</div>
         <div class="strip-hint">👆 Toca un agente para darle la palabra en el siguiente turno</div>
       </div>
-      <div class="controls">
-        <button class="btn btn-primary" data-action="start" id="btn-start">▶ Iniciar</button>
-        <button class="btn btn-warn" data-action="pause-resume" id="btn-pause">⏸ Pausar</button>
-        <button class="btn btn-danger" data-action="stop" id="btn-stop">⏹ Detener</button>
-      </div>
-      <div class="controls-2">
-        <button class="btn" data-action="step">⏭ Un turno</button>
-        <button class="btn btn-ghost" data-action="clear">🧹 Limpiar</button>
+      <div class="top-tools">
+        <button class="btn btn-sm btn-ghost" data-action="clear">🧹 Limpiar</button>
+        <button class="btn btn-sm btn-ghost" data-action="copy-conv">📋 Copiar</button>
+        <button class="btn btn-sm btn-ghost" data-action="export-md">⬇ .md</button>
+        <button class="btn btn-sm btn-ghost" data-action="export-txt">⬇ .txt</button>
       </div>
     </div>
     <div class="status" id="status-bar">
@@ -174,11 +171,38 @@ function ensureInterveneBar() {
   bar.id = "intervene";
   bar.className = "intervene" + (currentView !== "sala" ? " hidden" : "");
   bar.innerHTML = `
+    <div class="dock-controls" id="dock-controls">
+      <button class="btn btn-primary dock-btn" data-action="start" id="btn-start">▶ Iniciar</button>
+      <button class="btn btn-warn dock-btn" data-action="pause-resume" id="btn-pause">⏸ Pausar</button>
+      <button class="btn btn-danger dock-btn" data-action="stop" id="btn-stop">⏹ Detener</button>
+      <button class="btn dock-btn" data-action="step" id="btn-step" title="Un turno">⏭<span class="step-word"> Turno</span></button>
+    </div>
     <div class="intervene-inner">
       <textarea id="intervene-text" rows="1" maxlength="600" placeholder="🎤 Meter cuchara: escribe algo…"></textarea>
       <button class="send" data-action="intervene" title="Meter cuchara">🎤</button>
     </div>`;
   document.body.appendChild(bar);
+  // Mide el alto real del dock (controles + caja de texto) para que el último mensaje nunca quede tapado
+  const syncDock = () => {
+    const h = bar.classList.contains("hidden") ? 0 : bar.offsetHeight;
+    document.documentElement.style.setProperty("--dock-h", h + "px");
+  };
+  if (window.ResizeObserver) new ResizeObserver(syncDock).observe(bar);
+  window.addEventListener("resize", syncDock);
+  syncDock();
+  // Si se abre el teclado, sube el dock justo arriba del teclado
+  if (window.visualViewport) {
+    const vv = window.visualViewport;
+    const onVV = () => {
+      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty("--kb", kb > 80 ? kb + "px" : "0px");
+      document.body.classList.toggle("kb-open", kb > 80);
+      syncDock();
+      if (kb > 80 && stickToBottom && currentView === "sala") scrollToBottom();
+    };
+    vv.addEventListener("resize", onVV);
+    vv.addEventListener("scroll", onVV);
+  }
   const ta = $("#intervene-text", bar);
   ta.addEventListener("input", () => {
     ta.style.height = "auto";
@@ -317,7 +341,6 @@ window.addEventListener("scroll", () => {
 }, { passive: true });
 
 function updateControls() {
-  if (currentView !== "sala") return;
   const start = $("#btn-start");
   const pause = $("#btn-pause");
   const stop = $("#btn-stop");
@@ -886,7 +909,17 @@ function onBackupFile(e) {
 /* ---------------- PWA ---------------- */
 function initPwa() {
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("SW:", e));
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloadedForUpdate = false;
+    // Cuando entra una versión nueva del service worker, recarga una vez para mostrar la UI nueva
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloadedForUpdate) return;
+      reloadedForUpdate = true;
+      if (loop.status !== "idle" || loop.busy) return; // no interrumpir una plática en curso
+      persist();
+      window.location.reload();
+    });
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch((e) => console.warn("SW:", e));
   }
   const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   if (standalone) document.querySelectorAll(".install-pwa-btn").forEach((el) => el.classList.add("hidden"));

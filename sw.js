@@ -1,5 +1,5 @@
 // Sala IA — Service Worker (PWA)
-const CACHE_NAME = "sala-ia-v1.0.0";
+const CACHE_NAME = "sala-ia-v2.0.0";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -37,19 +37,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Archivos de la app: stale-while-revalidate
+  // Archivos de la app: red primero (las actualizaciones llegan al momento), caché solo si no hay internet
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req).then((cached) => cached || caches.match("./index.html")))
   );
 });
