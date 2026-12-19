@@ -1,0 +1,165 @@
+// Sala IA — Persistencia en localStorage (salas, historial, agentes). Nunca guarda llaves aquí.
+import { ROOM_PRESETS } from "./templates.js";
+
+const STATE_KEY = "sala_ia_state_v1";
+export const MAX_MESSAGES_PER_ROOM = 600;
+export const MAX_AGENTS = 6;
+
+export function uid(prefix = "id") {
+  return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+}
+
+function makeAgent(a) {
+  return {
+    id: uid("ag"),
+    name: a.name || "Agente",
+    title: a.title || "",
+    emoji: a.emoji || "🙂",
+    color: a.color || "#38bdf8",
+    stance: a.stance || "",
+    personality: a.personality || "",
+    muted: false
+  };
+}
+
+export function createRoomFromPreset(presetId, customName = "") {
+  const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.barrio;
+  const now = Date.now();
+  return {
+    id: uid("sala"),
+    name: customName || preset.name,
+    presetId: preset.id,
+    emoji: preset.emoji,
+    topic: "",
+    mode: preset.mode || "libre",
+    order: "round",
+    delay: 3,
+    length: "medio",
+    agents: preset.agents.map(makeAgent),
+    messages: [],
+    summary: "",
+    summaryUpto: 0,
+    turns: 0,
+    rrIndex: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+export function newAgentFrom(data = {}) {
+  return makeAgent(data);
+}
+
+function defaultState() {
+  const room = createRoomFromPreset("barrio");
+  return { version: 1, activeRoomId: room.id, rooms: [room] };
+}
+
+export function loadState() {
+  try {
+    const raw = localStorage.getItem(STATE_KEY);
+    if (!raw) return defaultState();
+    const s = JSON.parse(raw);
+    if (!s || !Array.isArray(s.rooms) || s.rooms.length === 0) return defaultState();
+    for (const r of s.rooms) {
+      r.agents = Array.isArray(r.agents) ? r.agents : [];
+      r.messages = Array.isArray(r.messages) ? r.messages : [];
+      r.delay = [2, 3, 4, 7, 12].includes(Number(r.delay)) ? Number(r.delay) : 3;
+      r.length = ["corto", "medio", "largo"].includes(r.length) ? r.length : "medio";
+      r.order = r.order === "dynamic" ? "dynamic" : "round";
+      r.turns = Number(r.turns) || 0;
+      r.rrIndex = Number(r.rrIndex) || 0;
+      r.summary = r.summary || "";
+      r.summaryUpto = Number(r.summaryUpto) || 0;
+    }
+    if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
+    return s;
+  } catch {
+    return defaultState();
+  }
+}
+
+export function saveState(state) {
+  try {
+    localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    return true;
+  } catch (e) {
+    // Si se llena el almacenamiento, recorta mensajes viejos de salas no activas
+    try {
+      for (const r of state.rooms) {
+        if (r.id !== state.activeRoomId && r.messages.length > 60) r.messages = r.messages.slice(-60);
+      }
+      localStorage.setItem(STATE_KEY, JSON.stringify(state));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function getActiveRoom(state) {
+  return state.rooms.find((r) => r.id === state.activeRoomId) || state.rooms[0];
+}
+
+export function trimRoom(room) {
+  if (room.messages.length > MAX_MESSAGES_PER_ROOM) {
+    const cut = room.messages.length - MAX_MESSAGES_PER_ROOM;
+    room.messages = room.messages.slice(cut);
+    room.summaryUpto = Math.max(0, room.summaryUpto - cut);
+  }
+}
+
+export function exportBackup(state) {
+  return JSON.stringify(
+    { app: "sala-ia", version: 1, exportedAt: new Date().toISOString(), state },
+    null,
+    2
+  );
+}
+
+export function importBackup(text) {
+  const data = JSON.parse(text);
+  const s = data && data.state ? data.state : data;
+  if (!s || !Array.isArray(s.rooms) || s.rooms.length === 0) throw new Error("El archivo no parece un respaldo de Sala IA.");
+  // Limpieza defensiva: jamás importar llaves
+  delete s.keys;
+  delete s.apiKeys;
+  for (const r of s.rooms) {
+    if (!r.id) r.id = uid("sala");
+    r.agents = Array.isArray(r.agents) ? r.agents : [];
+    r.messages = Array.isArray(r.messages) ? r.messages : [];
+  }
+  if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
+  localStorage.setItem(STATE_KEY, JSON.stringify(s));
+  return s;
+}
+
+function fmtTime(ts) {
+  try {
+    return new Date(ts).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" });
+  } catch {
+    return "";
+  }
+}
+
+export function roomToText(room, markdown = true) {
+  const lines = [];
+  const h = markdown ? "# " : "";
+  lines.push(`${h}${room.emoji || "💬"} ${room.name} — Sala IA`);
+  lines.push(`Tema: ${room.topic || "(sin tema)"}`);
+  lines.push(`Agentes: ${room.agents.map((a) => a.name + (a.title ? " (" + a.title + ")" : "")).join(", ")}`);
+  lines.push(`Exportado: ${fmtTime(Date.now())}`);
+  lines.push("");
+  for (const m of room.messages) {
+    if (m.role === "system") {
+      lines.push(markdown ? `_${m.text}_` : `-- ${m.text} --`);
+    } else if (m.role === "user") {
+      lines.push(markdown ? `**🙋 Alfredo (metió cuchara):** ${m.text}` : `Alfredo (metió cuchara): ${m.text}`);
+    } else {
+      const who = `${m.emoji || ""} ${m.name}`.trim();
+      lines.push(markdown ? `**${who}:** ${m.text}` : `${who}: ${m.text}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}

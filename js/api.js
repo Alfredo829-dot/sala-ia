@@ -1,0 +1,423 @@
+// Sala IA — Motor BYOK gratis (Groq multi-llave + Gemini multi-llave + OpenRouter opcional)
+// Las llaves viven SOLO en localStorage del celular. Cero llaves en el código.
+
+const KEYS_STORAGE = "sala_ia_keys_v1";
+const PREFS_STORAGE = "sala_ia_api_prefs_v1";
+
+export const GROQ_DEFAULT_MODELS = [
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile"
+];
+
+export const GEMINI_DEFAULT_MODELS = [
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash"
+];
+
+export const OPENROUTER_DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+
+let groqCursor = 0;
+let geminiCursor = 0;
+const keyCooldownUntil = new Map();
+const geminiNoThinking = new Set(); // modelos que rechazaron thinkingConfig
+
+function parseLines(txt) {
+  return String(txt || "")
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 8);
+}
+
+export function loadApiKeys() {
+  const empty = { groqKeys: [], geminiKeys: [], openRouterKey: "" };
+  try {
+    const raw = localStorage.getItem(KEYS_STORAGE);
+    if (!raw) return empty;
+    const p = JSON.parse(raw);
+    return {
+      groqKeys: Array.isArray(p.groqKeys) ? p.groqKeys.filter(Boolean) : [],
+      geminiKeys: Array.isArray(p.geminiKeys) ? p.geminiKeys.filter(Boolean) : [],
+      openRouterKey: typeof p.openRouterKey === "string" ? p.openRouterKey.trim() : ""
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function saveApiKeys({ groqText = "", geminiText = "", openRouterKey = "" }) {
+  const data = {
+    groqKeys: [...new Set(parseLines(groqText))],
+    geminiKeys: [...new Set(parseLines(geminiText))],
+    openRouterKey: String(openRouterKey || "").trim()
+  };
+  localStorage.setItem(KEYS_STORAGE, JSON.stringify(data));
+  keyCooldownUntil.clear();
+  return data;
+}
+
+export function loadApiPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_STORAGE) || "{}");
+    return {
+      preferredProvider: ["auto", "groq", "gemini", "openrouter"].includes(p.preferredProvider) ? p.preferredProvider : "auto",
+      openRouterModel: typeof p.openRouterModel === "string" && p.openRouterModel.trim() ? p.openRouterModel.trim() : OPENROUTER_DEFAULT_MODEL
+    };
+  } catch {
+    return { preferredProvider: "auto", openRouterModel: OPENROUTER_DEFAULT_MODEL };
+  }
+}
+
+export function saveApiPrefs(prefs) {
+  localStorage.setItem(PREFS_STORAGE, JSON.stringify({ ...loadApiPrefs(), ...prefs }));
+}
+
+export function countConfiguredKeys() {
+  const k = loadApiKeys();
+  return {
+    groq: k.groqKeys.length,
+    gemini: k.geminiKeys.length,
+    openrouter: k.openRouterKey ? 1 : 0,
+    total: k.groqKeys.length + k.geminiKeys.length + (k.openRouterKey ? 1 : 0)
+  };
+}
+
+const isCoolingDown = (id) => Date.now() < (keyCooldownUntil.get(id) || 0);
+const setCooldown = (id, ms = 60_000) => keyCooldownUntil.set(id, Date.now() + ms);
+
+function isCancel(err, signal) {
+  return !!signal?.aborted || err?.name === "AbortError" || /Cancelado/i.test(err?.message || "");
+}
+
+async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error("Timeout de API")), timeoutMs);
+  const onAbort = () => ctrl.abort(new Error("Cancelado por el usuario"));
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+    }
+    externalSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } catch (e) {
+    if (externalSignal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+    if (e?.name === "AbortError") {
+      const t = new Error("Tiempo de espera agotado");
+      t.status = 0;
+      t.timeout = true;
+      throw t;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+function cleanText(t) {
+  return String(t || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/^<think>[\s\S]*$/i, "")
+    .trim();
+}
+
+async function callGroq(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+  const t0 = performance.now();
+  const res = await fetchWithTimeout(
+    "https://api.groq.com/openai/v1/chat/completions",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        temperature,
+        max_tokens: maxTokens
+      })
+    },
+    25_000,
+    signal
+  );
+  const latencyMs = Math.round(performance.now() - t0);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || "Groq HTTP " + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  const text = cleanText(data?.choices?.[0]?.message?.content);
+  if (!text) {
+    const err = new Error("Respuesta vacía");
+    err.status = 204;
+    throw err;
+  }
+  return { text, provider: "groq", keyLabel, model, latencyMs };
+}
+
+async function callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+  const t0 = performance.now();
+  const cleanModel = model.replace(/^models\//, "");
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const useThinking = !geminiNoThinking.has(cleanModel);
+  const generationConfig = { temperature, maxOutputTokens: Math.max(maxTokens, 256) };
+  if (useThinking) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig
+      })
+    },
+    28_000,
+    signal
+  );
+  const latencyMs = Math.round(performance.now() - t0);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data?.error?.message || "Gemini HTTP " + res.status;
+    if (useThinking && res.status === 400 && !/no longer available|not found/i.test(msg)) {
+      geminiNoThinking.add(cleanModel);
+      return callGemini(key, keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+    }
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  const cand = data?.candidates?.[0];
+  const parts = cand?.content?.parts || [];
+  const text = cleanText(parts.filter((p) => !p.thought).map((p) => p.text || "").join(""));
+  if (!text) {
+    const err = new Error("Respuesta vacía o bloqueada (" + (cand?.finishReason || data?.promptFeedback?.blockReason || "sin detalle") + ")");
+    err.status = 204;
+    throw err;
+  }
+  return { text, provider: "gemini", keyLabel, model: cleanModel, latencyMs };
+}
+
+async function callOpenRouter(key, model, systemPrompt, userPrompt, maxTokens, temperature, signal) {
+  const t0 = performance.now();
+  const res = await fetchWithTimeout(
+    "https://openrouter.ai/api/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+        "HTTP-Referer": window.location.origin,
+        "X-Title": "Sala IA"
+      },
+      body: JSON.stringify({
+        model: model || OPENROUTER_DEFAULT_MODEL,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        temperature,
+        max_tokens: maxTokens
+      })
+    },
+    30_000,
+    signal
+  );
+  const latencyMs = Math.round(performance.now() - t0);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.error) {
+    const err = new Error(data?.error?.message || "OpenRouter HTTP " + res.status);
+    err.status = data?.error?.code || res.status;
+    throw err;
+  }
+  const text = cleanText(data?.choices?.[0]?.message?.content);
+  if (!text) {
+    const err = new Error("Respuesta vacía");
+    err.status = 204;
+    throw err;
+  }
+  return { text, provider: "openrouter", keyLabel: "OpenRouter", model: model || OPENROUTER_DEFAULT_MODEL, latencyMs };
+}
+
+function buildProviderOrder(preferred) {
+  if (preferred === "gemini") return ["gemini", "groq", "openrouter"];
+  if (preferred === "openrouter") return ["openrouter", "groq", "gemini"];
+  return ["groq", "gemini", "openrouter"];
+}
+
+function isModelError(err) {
+  const st = err?.status || 0;
+  const msg = err?.message || "";
+  return st === 404 || /no longer available|not found|does not exist|decommissioned|no endpoints/i.test(msg) || ((st === 400 || st === 403) && /model/i.test(msg));
+}
+
+function shouldCooldown(err) {
+  const st = err?.status || 0;
+  return st === 429 || st === 401 || st === 403 || st >= 500 || err?.timeout || st === 0;
+}
+
+/**
+ * Genera una respuesta probando llaves y proveedores en orden.
+ * Rotación round-robin de llaves; cooldown 60s ante 429/401/403/5xx/timeout.
+ */
+export async function generateCompletion({
+  systemPrompt,
+  userPrompt,
+  maxTokens = 320,
+  temperature = 0.9,
+  signal = null,
+  preferredProvider = null
+}) {
+  const keys = loadApiKeys();
+  if (keys.groqKeys.length === 0 && keys.geminiKeys.length === 0 && !keys.openRouterKey) {
+    const e = new Error("Todavía no tienes llaves. Toca ⚙️ Ajustes y pega tus llaves gratis de Groq o Gemini.");
+    e.noKeys = true;
+    throw e;
+  }
+  const prefs = loadApiPrefs();
+  const order = buildProviderOrder(preferredProvider || prefs.preferredProvider);
+  const errors = [];
+  let earliestCooldown = Infinity;
+
+  // Dos pasadas: la segunda ignora cooldowns por si todas las llaves están descansando
+  for (let pass = 0; pass < 2; pass++) {
+    const ignoreCooldown = pass === 1;
+    for (const prov of order) {
+      if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+
+      if (prov === "groq" && keys.groqKeys.length) {
+        const n = keys.groqKeys.length;
+        const start = groqCursor % n;
+        groqCursor = (groqCursor + 1) % n;
+        for (let off = 0; off < n; off++) {
+          const idx = (start + off) % n;
+          const keyId = "groq_" + idx;
+          const keyLabel = `Groq #${idx + 1}`;
+          if (!ignoreCooldown && isCoolingDown(keyId)) {
+            earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(keyId));
+            continue;
+          }
+          for (const model of GROQ_DEFAULT_MODELS) {
+            try {
+              return await callGroq(keys.groqKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+            } catch (err) {
+              if (isCancel(err, signal)) throw err;
+              if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
+              if (isModelError(err)) continue;
+              if (shouldCooldown(err)) setCooldown(keyId, 60_000);
+              break;
+            }
+          }
+        }
+      }
+
+      if (prov === "gemini" && keys.geminiKeys.length) {
+        const n = keys.geminiKeys.length;
+        const start = geminiCursor % n;
+        geminiCursor = (geminiCursor + 1) % n;
+        for (let off = 0; off < n; off++) {
+          const idx = (start + off) % n;
+          const keyId = "gemini_" + idx;
+          const keyLabel = `Gemini #${idx + 1}`;
+          if (!ignoreCooldown && isCoolingDown(keyId)) {
+            earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(keyId));
+            continue;
+          }
+          for (const model of GEMINI_DEFAULT_MODELS) {
+            try {
+              return await callGemini(keys.geminiKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal);
+            } catch (err) {
+              if (isCancel(err, signal)) throw err;
+              if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
+              if (isModelError(err)) continue;
+              if (shouldCooldown(err)) setCooldown(keyId, 60_000);
+              break;
+            }
+          }
+        }
+      }
+
+      if (prov === "openrouter" && keys.openRouterKey) {
+        if (!ignoreCooldown && isCoolingDown("openrouter")) {
+          earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get("openrouter"));
+          continue;
+        }
+        try {
+          return await callOpenRouter(keys.openRouterKey, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal);
+        } catch (err) {
+          if (isCancel(err, signal)) throw err;
+          if (pass === 0) errors.push(`OpenRouter: ${err.message}`);
+          if (shouldCooldown(err)) setCooldown("openrouter", 60_000);
+        }
+      }
+    }
+  }
+
+  const e = new Error("Todas las llaves fallaron: " + (errors.slice(0, 3).join(" | ") || "en descanso por límite de uso"));
+  e.allFailed = true;
+  e.retryInMs = Number.isFinite(earliestCooldown) ? Math.max(5_000, earliestCooldown - Date.now()) : 20_000;
+  throw e;
+}
+
+export async function testAllKeys() {
+  const keys = loadApiKeys();
+  const prefs = loadApiPrefs();
+  const results = [];
+
+  for (let i = 0; i < keys.groqKeys.length; i++) {
+    const label = `Groq #${i + 1}`;
+    let passed = false;
+    let lastErr = "";
+    for (const model of GROQ_DEFAULT_MODELS) {
+      try {
+        const r = await callGroq(keys.groqKeys[i], label, model, "Responde solo OK.", "Di OK", 16, 0.2, null);
+        results.push({ provider: "groq", label, ok: true, model: r.model, latencyMs: r.latencyMs });
+        passed = true;
+        break;
+      } catch (e) {
+        lastErr = e.message;
+        if (!isModelError(e)) break;
+      }
+    }
+    if (!passed) results.push({ provider: "groq", label, ok: false, error: lastErr });
+  }
+
+  for (let i = 0; i < keys.geminiKeys.length; i++) {
+    const label = `Gemini #${i + 1}`;
+    let passed = false;
+    let lastErr = "";
+    for (const model of GEMINI_DEFAULT_MODELS) {
+      try {
+        const r = await callGemini(keys.geminiKeys[i], label, model, "Responde solo OK.", "Di OK", 16, 0.2, null);
+        results.push({ provider: "gemini", label, ok: true, model: r.model, latencyMs: r.latencyMs });
+        passed = true;
+        break;
+      } catch (e) {
+        lastErr = e.message;
+        if (!isModelError(e)) break;
+      }
+    }
+    if (!passed) results.push({ provider: "gemini", label, ok: false, error: lastErr });
+  }
+
+  if (keys.openRouterKey) {
+    try {
+      const r = await callOpenRouter(keys.openRouterKey, prefs.openRouterModel, "Responde solo OK.", "Di OK", 16, 0.2, null);
+      results.push({ provider: "openrouter", label: "OpenRouter", ok: true, model: r.model, latencyMs: r.latencyMs });
+    } catch (e) {
+      results.push({ provider: "openrouter", label: "OpenRouter", ok: false, error: e.message });
+    }
+  }
+  return results;
+}
