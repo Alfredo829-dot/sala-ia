@@ -1,6 +1,8 @@
 // Sala IA — Motor BYOK gratis (Groq multi-llave + Gemini multi-llave + OpenRouter opcional)
 // Las llaves viven SOLO en localStorage del celular. Cero llaves en el código.
 
+import { recordModelCall, rankModels } from "./evolution.js";
+
 const KEYS_STORAGE = "sala_ia_keys_v1";
 const PREFS_STORAGE = "sala_ia_api_prefs_v1";
 
@@ -367,15 +369,17 @@ export async function generateCompletion({
       }
 
       if (slot.prov === "groq") {
-        const groqModels = hasImages ? GROQ_VISION_MODELS : GROQ_DEFAULT_MODELS;
+        const groqModels = hasImages ? rankModels("groq", GROQ_VISION_MODELS) : rankModels("groq", GROQ_DEFAULT_MODELS);
         for (const model of groqModels) {
           try {
             const res = await callGroq(slot.key, slot.keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+            recordModelCall({ provider: "groq", model: model, keyLabel: slot.keyLabel, ok: true, latencyMs: res.latencyMs, inChars: systemPrompt.length + userPrompt.length, outChars: res.text.length });
             if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
             else groqCursor = (slot.idx + 1) % groqSlots.length;
             return res;
           } catch (err) {
             if (isCancel(err, signal)) throw err;
+            recordModelCall({ provider: slot.prov, model, keyLabel: slot.keyLabel, ok: false, status: err.status, error: err.timeout ? "timeout" : err.message });
             if (pass === 0) errors.push(`${slot.keyLabel} (${model}): ${err.message}`);
             if (isModelError(err)) continue;
             if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
@@ -383,14 +387,16 @@ export async function generateCompletion({
           }
         }
       } else if (slot.prov === "gemini") {
-        for (const model of GEMINI_DEFAULT_MODELS) {
+        for (const model of rankModels("gemini", GEMINI_DEFAULT_MODELS)) {
           try {
             const res = await callGemini(slot.key, slot.keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+            recordModelCall({ provider: "gemini", model: res.model || model, keyLabel: slot.keyLabel, ok: true, latencyMs: res.latencyMs, inChars: systemPrompt.length + userPrompt.length, outChars: res.text.length });
             if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
             else geminiCursor = (slot.idx + 1) % geminiSlots.length;
             return res;
           } catch (err) {
             if (isCancel(err, signal)) throw err;
+            recordModelCall({ provider: slot.prov, model, keyLabel: slot.keyLabel, ok: false, status: err.status, error: err.timeout ? "timeout" : err.message });
             if (pass === 0) errors.push(`${slot.keyLabel} (${model}): ${err.message}`);
             if (isModelError(err)) continue;
             if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
@@ -400,10 +406,12 @@ export async function generateCompletion({
       } else if (slot.prov === "openrouter") {
         try {
           const res = await callOpenRouter(slot.key, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+          recordModelCall({ provider: "openrouter", model: res.model, keyLabel: slot.keyLabel, ok: true, latencyMs: res.latencyMs, inChars: systemPrompt.length + userPrompt.length, outChars: res.text.length });
           if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
           return res;
         } catch (err) {
           if (isCancel(err, signal)) throw err;
+          recordModelCall({ provider: "openrouter", model: prefs.openRouterModel, keyLabel: slot.keyLabel, ok: false, status: err.status, error: err.message });
           if (pass === 0) errors.push(`OpenRouter: ${err.message}`);
           if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
         }

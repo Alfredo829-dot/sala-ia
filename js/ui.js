@@ -7,7 +7,11 @@ import {
   exportBackup, importBackup, roomToText, uid, MAX_AGENTS
 } from "./store.js";
 import { ROOM_PRESETS, MODES, LENGTHS, DELAYS, STARTER_TOPICS, AGENT_COLORS, AGENT_EMOJIS } from "./templates.js";
-import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER } from "./engine.js";
+import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER, planTurn } from "./engine.js";
+import {
+  getEvolution, LEVELS, levelLabel, getOps, modelTable, costSummary, CAP_LABEL, genomeList, architectureCompare,
+  applyProposal, discardProposal, revertToVersion, saveVersion, addProposal, recordUserIntervention, noteTurnError, omegaView
+} from "./evolution.js";
 import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks } from "./tools.js";
 
 const state = loadState();
@@ -99,6 +103,7 @@ function renderAgentBar() {
       return `<button class="agent-chip ${a.muted ? "muted" : ""} ${speaking ? "speaking" : ""} ${next ? "next" : ""}" style="--c:${esc(a.color)}" data-action="give-word" data-id="${a.id}" title="Darle la palabra a ${esc(a.name)}">${esc(a.emoji)} ${esc(a.name)}${next ? " 👆" : ""}</button>`;
     })
     .join("") +
+    evoChipHtml() +
     `<span class="live-mini"><span class="dot-live" id="status-dot"></span><span id="status-text">Listo</span><span id="status-turns"></span></span>`;
 }
 
@@ -523,7 +528,8 @@ async function tick(runId, single = false) {
   const r = room();
 
   const hybrid = r.mode === "hybrid";
-  const speaker = hybrid ? HYBRID_SPEAKER : pickNextSpeaker(r, loop.forcedNext);
+  const decision = planTurn(r, loop.forcedNext);
+  const speaker = hybrid ? HYBRID_SPEAKER : (decision.speaker || pickNextSpeaker(r, loop.forcedNext));
   if (!speaker) {
     toast("No hay agentes activos en la sala.", "bad");
     stopLoop("⏹ Sin agentes activos");
@@ -543,7 +549,7 @@ async function tick(runId, single = false) {
     const onSt = (t) => {
       if (runId === loop.runId) setStatusText(t);
     };
-    const msg = hybrid ? await runHybridTurn(r, loop.abort.signal, onSt) : await runAgentTurn(r, speaker, loop.abort.signal, onSt);
+    const msg = hybrid ? await runHybridTurn(r, loop.abort.signal, onSt) : await runAgentTurn(r, speaker, loop.abort.signal, onSt, decision);
     if (runId !== loop.runId) return;
     r.messages.push(msg);
     r.turns += 1;
@@ -556,7 +562,7 @@ async function tick(runId, single = false) {
     loop.statusText = "";
     updateTyping();
     appendMessage(msg);
-    if (sheetKind === "pizarra") renderSheet();
+    if (sheetKind === "pizarra" || sheetKind === "evo") renderSheet();
   } catch (err) {
     if (runId !== loop.runId || err?.name === "AbortError" || /Cancelado/.test(err?.message || "")) return;
     loop.thinking = null;
@@ -568,6 +574,7 @@ async function tick(runId, single = false) {
       return;
     }
     loop.errorStreak++;
+    try { noteTurnError(r, speaker.name, err.message); } catch {}
     const wait = Math.min(60, Math.round((err?.retryInMs || 15000) / 1000));
     const note = { id: uid("m"), role: "system", text: `⚠️ ${speaker.name} no pudo responder: ${String(err.message).slice(0, 180)}. Reintento en ${wait}s…`, at: Date.now() };
     r.messages.push(note);
@@ -646,6 +653,7 @@ function doIntervene() {
   if (pendingImage) msg.image = pendingImage;
   r.messages.push(msg);
   r.updatedAt = Date.now();
+  try { recordUserIntervention(r, text, !!msg.image); } catch {}
   persist();
   pendingImage = null;
   renderAttachPreview();
@@ -683,6 +691,117 @@ function clearConversation() {
   toast("🧹 Conversación limpia.", "ok");
 }
 
+
+/* ---------------- 🧬 Panel Evolution X ---------------- */
+function evoChipHtml() {
+  const c = getEvolution().current;
+  const txt = c ? levelLabel(c.level) : "⚡ Evolution X";
+  return `<button class="evo-chip" data-action="open-evo" title="Evolution X">${esc(txt)}</button>`;
+}
+function evoEmpty(t) { return `<div class="evo-muted">${t || "Sin datos todavía: se llena solo con turnos reales."}</div>`; }
+function evoList(arr, fn, empty) { return arr && arr.length ? arr.map(fn).join("") : evoEmpty(empty); }
+function evoTime(ts) { return `<span class="evo-muted">${esc(fmtDate(ts))}</span>`; }
+
+function evoSheetHtml() {
+  const tabs = [["estado", "Estado"], ["memoria", "Memoria"], ["exper", "Experimentos"], ["rend", "Rendimiento"]];
+  if (!tabs.some(([k]) => k === sheetTab)) sheetTab = "estado";
+  let body = "";
+  if (sheetTab === "estado") body = evoEstadoHtml();
+  if (sheetTab === "memoria") body = evoMemoriaHtml();
+  if (sheetTab === "exper") body = evoExperHtml();
+  if (sheetTab === "rend") body = evoRendHtml();
+  return sheetShell("🧬 Evolution X", tabs, body);
+}
+
+function evoEstadoHtml() {
+  const r = room();
+  const ev = getEvolution();
+  const c = ev.current;
+  const o = getOps(r.id);
+  const ov = omegaView(r);
+  const ver = ev.versions.length ? "v" + ev.versions[ev.versions.length - 1].n : "v0 (inicial)";
+  const opsBlock = (title, arr) => `<div class="evo-item"><b>${title}</b> (${arr.length})${arr.length ? arr.slice(-4).reverse().map((x) => `<div class="evo-muted">• ${esc(x.text)}</div>`).join("") : ""}</div>`;
+  return `
+  <section class="evo-sec"><h3>🧠 Estado cognitivo</h3>
+    ${c ? `<div class="evo-kv"><span>Nivel activo</span><b>${esc(levelLabel(c.level))}</b></div>
+    <div class="evo-item"><b>${esc((LEVELS[c.level] || {}).full || "")}</b><div class="evo-muted">Por qué: ${esc(c.reason)}</div>${evoTime(c.at)}</div>` : evoEmpty("Todavía no corre ningún turno.")}
+    <div class="evo-kv"><span>Versión de arquitectura</span><b>${esc(ver)}</b></div>
+    <div class="evo-kv"><span>Turnos registrados</span><b>${ev.traces.length}</b></div>
+    <div class="evo-kv"><span>Evoluciones aplicadas</span><b>${(ev.applied || []).length}</b></div>
+  </section>
+  <section class="evo-sec"><h3>🎛️ Conciencia operativa</h3>
+    ${opsBlock("✅ Conocido", o.known)}${opsBlock("❓ Desconocido", o.unknown)}${opsBlock("🔎 Verificado", o.verified)}${opsBlock("⚔️ Contradicciones", o.contradictions)}${opsBlock("🆘 Necesita ayuda", o.needsHelp)}
+    <div class="evo-kv"><span>¿Frenar por falta de evidencia?</span><b>${o.shouldStopForLackOfEvidence ? "Sí" : "No"}</b></div>
+  </section>
+  <section class="evo-sec"><h3>🧑‍🤝‍🧑 Agentes activos · Agent Evolution</h3>
+    ${evoList(ov.agentEvo, (a) => `<div class="evo-item">${esc(a.emoji || "")} <b>${esc(a.name)}</b>${a.muted ? " 🔇" : ""} · ${a.turns} turnos · calidad ${a.avg ?? "—"} · cooperación ${a.coop}</div>`)}
+    ${ov.lineups.length ? `<div class="evo-item"><b>Neural Architect</b> recomienda (N${ov.lineups[0].level}): ${ov.lineups[0].lineup.map((x) => esc(x.name)).join(", ")}</div>` : ""}
+  </section>
+  <section class="evo-sec"><h3>🌀 Procesos de razonamiento recientes</h3>
+    ${evoList(ev.traces.filter((t) => t.roomId === r.id).slice(-8).reverse(), (t) => `<div class="evo-item"><b>${esc(t.agent)}</b> · ${esc(levelLabel(t.level))} · puntaje ${t.criticScore ?? t.score}${t.model ? " · " + esc(t.model) : ""}${t.keyLabel ? " · " + esc(t.keyLabel) : ""}
+      <div class="evo-muted">${esc(t.reason || "")}${t.agentReason ? " · Agente: " + esc(t.agentReason) : ""}${t.supporters && t.supporters.length ? " · 🤝 " + esc(t.supporters.join(", ")) : ""}${t.extraCalls ? " · " + t.extraCalls + " llamada(s) extra" : ""}</div>${evoTime(t.at)}</div>`)}
+  </section>
+  <section class="evo-sec"><h3>⚙️ Sistemas Ω activos en el último turno</h3>
+    ${ov.systems.length ? ov.systems[0].systems.map((n) => `<span class="evo-tag">${esc(n)}</span>`).join("") : evoEmpty()}
+    ${ov.stagnant ? `<div class="evo-item">✨ Creative Mutation activa: se detectó estancamiento.</div>` : ""}
+  </section>`;
+}
+
+function evoMemoriaHtml() {
+  const ev = getEvolution();
+  const mem = (k, title) => `<section class="evo-sec"><h3>${title} (${ev.memories.filter((m) => m.kind === k).length})</h3>${evoList(ev.memories.filter((m) => m.kind === k).slice(-12).reverse(), (m) => `<div class="evo-item">${esc(m.text)}<div>${evoTime(m.at)}</div></div>`)}</section>`;
+  return mem("e", "🕰️ Memoria episódica") + mem("s", "📚 Memoria semántica") + mem("p", "🧭 Memoria procedimental") + `
+  <section class="evo-sec"><h3>🧬 ADN cognitivo (${ev.dna.length})</h3>${evoList(ev.dna.slice().sort((a, b) => b.avg - a.avg).slice(0, 8), (d) => `<div class="evo-item">${esc(d.strategy)} · ${esc(d.model || "—")} · promedio ${d.avg} · ${d.wins} vez/veces</div>`)}</section>
+  <section class="evo-sec"><h3>🕸️ Grafo de conocimiento (${ev.graph.length})</h3>${evoList(ev.graph.slice().sort((a, b) => b.weight - a.weight).slice(0, 20), (g) => `<span class="evo-tag">${esc(g.a)} ↔ ${esc(g.b)}${g.weight > 1 ? " ×" + g.weight : ""}</span>`)}</section>
+  <section class="evo-sec"><h3>🔭 Historial de descubrimientos (${ev.discoveries.length})</h3>${evoList(ev.discoveries.slice(-10).reverse(), (d) => `<div class="evo-item">${esc(d.text)}<div>${evoTime(d.at)}</div></div>`)}</section>`;
+}
+
+function evoExperHtml() {
+  const ev = getEvolution();
+  const gen = genomeList();
+  return `<section class="evo-sec"><h3>🧪 Banco de pruebas cognitivo (${ev.experiments.length})</h3>
+    ${evoList(ev.experiments.slice(-10).reverse(), (x) => `<div class="evo-item"><b>N${x.level}</b> · ${esc(x.strategy)} · ${esc(x.status)}${x.score != null ? " · puntaje " + x.score : ""}
+      <div class="evo-muted">${esc(x.hypothesis)}</div>
+      ${(x.worlds || []).map((w) => `<div class="evo-muted">🌐 ${esc(w)}</div>`).join("")}
+      ${x.winner ? `<div>🏆 ${esc(x.winner)}</div>` : ""}
+      <div>${esc(x.outcome)}</div>${evoTime(x.at)}</div>`)}</section>
+  <section class="evo-sec"><h3>📏 Evaluación independiente de resultados (${ev.evals.length})</h3>
+    ${evoList(ev.evals.slice(-10).reverse(), (e) => `<div class="evo-item"><b>${esc(e.agent || "")}</b> · puntaje ${e.score} · coherencia ${e.coherence} · fundamento ${e.grounding} · novedad ${e.novelty}<div class="evo-muted">${esc(e.method || "")}</div></div>`)}</section>
+  <section class="evo-sec"><h3>📉 Self Benchmark</h3>
+    ${(() => { const b = omegaView(room()).bench; return b ? `<div class="evo-kv"><span>Promedio móvil</span><b>${b.rolling}</b></div><div class="evo-kv"><span>Regresiones detectadas</span><b>${b.regressions}</b></div><div class="evo-muted">Últimos: ${b.history.join(" · ")}</div>` : evoEmpty(); })()}</section>
+  <section class="evo-sec"><h3>🧯 Registro de errores y correcciones (${ev.errors.length})</h3>
+    ${evoList(ev.errors.slice(-12).reverse(), (e) => `<div class="evo-item"><b>${esc(e.kind)}</b>: ${esc(e.message)}<div class="evo-muted">↳ Corrección: ${esc(e.correction)}</div>${evoTime(e.at)}</div>`)}</section>
+  <section class="evo-sec"><h3>🧫 Genoma de errores (${gen.length})</h3>
+    ${evoList(gen, (g) => `<div class="evo-item"><b>${esc(g.pattern)}</b> × ${g.count}<div class="evo-muted">${Object.entries(g.who || {}).map(([k, v]) => esc(k) + " (" + v + ")").join(", ")}</div></div>`)}</section>`;
+}
+
+function evoRendHtml() {
+  const ev = getEvolution();
+  const rows = modelTable();
+  const cs = costSummary();
+  const vers = ev.versions.slice().reverse();
+  const cmp = architectureCompare();
+  return `<section class="evo-sec"><h3>📊 Rendimiento por modelo · Model Intelligence</h3>
+    ${rows.length ? `<table class="evo-table"><tr><th>Modelo</th><th>Cap.</th><th>Llam.</th><th>Éxito</th><th>Calidad</th><th>Lat.</th><th>Puntaje</th></tr>
+    ${rows.map((m) => `<tr><td>${esc(m.provider)}<br>${esc(m.model)}</td><td>${esc(CAP_LABEL[m.capability])}</td><td>${m.calls}</td><td>${m.successRate}%</td><td>${m.avgQuality ?? "—"}</td><td>${m.avgLatency != null ? (m.avgLatency / 1000).toFixed(1) + "s" : "—"}</td><td>${m.composite}</td></tr>`).join("")}</table>` : evoEmpty()}
+    <div class="evo-item"><b>Control de costos y latencia:</b> ${cs.calls} llamadas (${cs.ok} ok) · latencia promedio ${cs.avgLatency != null ? (cs.avgLatency / 1000).toFixed(1) + "s" : "—"} · ~${cs.inTok + cs.outTok} tokens · costo real <b>$0 (llaves gratis)</b> · referencia ~\$${cs.ref.toFixed(4)} USD · ${cs.slow} turnos lentos (>${cs.guard / 1000}s)</div>
+    <div class="evo-item"><b>🛡️ Presupuesto de cómputo:</b> ${cs.extra} llamadas extra usadas en total · presión de límites (429, 3 min): ${cs.pressure}${cs.pressure >= 2 ? " · ⚠️ bajado a N1–N3" : ""}</div>
+    ${evoList(ev.budget.log.slice(-4).reverse(), (b) => `<div class="evo-muted">N${b.level}: ${b.used}/${b.allowed} extra ${esc(b.detail || "")}</div>`)}
+  </section>
+  <section class="evo-sec"><h3>💡 Evoluciones propuestas</h3>
+    ${evoList(ev.proposals.slice().reverse().slice(0, 10), (p) => `<div class="evo-item">${esc(p.text)}<div class="evo-muted">por ${esc(p.by || "—")} · ${esc(p.status === "pending" ? "pendiente" : p.status === "applied" ? "aplicada" : "descartada")}</div>
+      ${p.status === "pending" ? `<div class="evo-row"><button class="btn btn-sm btn-primary" data-action="evo-apply" data-id="${p.id}">✅ Aplicar</button><button class="btn btn-sm" data-action="evo-discard" data-id="${p.id}">✖ Descartar</button></div>` : ""}</div>`)}
+    <div class="evo-row"><button class="btn btn-sm" data-action="evo-propose">➕ Proponer evolución</button></div>
+    ${(ev.applied || []).length ? `<div class="evo-item"><b>Aplicadas:</b>${ev.applied.map((a) => `<div class="evo-muted">• ${esc(a.text)}</div>`).join("")}</div>` : ""}
+  </section>
+  <section class="evo-sec"><h3>🏗️ Comparación de arquitecturas</h3>
+    ${cmp.length ? `<table class="evo-table"><tr><th>Ver.</th><th>Modo</th><th>Orden</th><th>Agentes</th><th>Evol.</th><th>Calidad</th></tr>${cmp.slice().reverse().map((v) => `<tr><td>v${v.n}</td><td>${esc(v.mode || "")}</td><td>${esc(v.order || "")}</td><td>${v.agents}</td><td>${v.applied}</td><td>${v.perf && v.perf.avgScore != null ? v.perf.avgScore : "—"}</td></tr>`).join("")}</table>` : evoEmpty("Sin versiones todavía.")}</section>
+  <section class="evo-sec"><h3>🗂️ Versionado y reversión</h3>
+    <div class="evo-row"><button class="btn btn-sm" data-action="evo-snapshot">📸 Guardar versión actual</button></div>
+    ${evoList(vers, (v) => `<div class="evo-item"><b>v${v.n}</b> · ${esc(v.label)} · ${(v.snapshot.agents || []).length} agentes · ${(v.snapshot.applied || []).length} evoluciones<div>${evoTime(v.at)}</div>
+      <div class="evo-row"><button class="btn btn-sm" data-action="evo-revert" data-id="${v.id}">↩️ Revertir</button></div></div>`, "Sin versiones todavía. Se guardan al aplicar una evolución o con 📸.")}</section>`;
+}
+
 /* ---------------- Panel lateral ---------------- */
 function openSheet(kind, tab = null) {
   sheetKind = kind;
@@ -710,6 +829,7 @@ function renderSheet() {
   if (sheetKind === "settings") el.innerHTML = settingsSheetHtml();
   else if (sheetKind === "pizarra") el.innerHTML = pizarraSheetHtml();
   else if (sheetKind === "rooms") el.innerHTML = roomsSheetHtml();
+  else if (sheetKind === "evo") el.innerHTML = evoSheetHtml();
   const body = el.querySelector(".sheet-body");
   if (body) body.scrollTop = scroll;
   const bf = $("#backup-file");
@@ -1093,6 +1213,12 @@ document.addEventListener("click", (e) => {
     case "open-settings": openSheet("settings", btn.dataset.tab || sheetTab || "sala"); break;
     case "open-pizarra": openSheet("pizarra"); break;
     case "open-rooms": openSheet("rooms"); break;
+    case "open-evo": openSheet("evo", ["estado", "memoria", "exper", "rend"].includes(sheetTab) ? sheetTab : "estado"); break;
+    case "evo-apply": { const p = applyProposal(btn.dataset.id, r); persist(); renderSheet(); toast(p ? "✅ Evolución aplicada (se guardó versión)." : "Ya no está pendiente."); break; }
+    case "evo-discard": discardProposal(btn.dataset.id); renderSheet(); break;
+    case "evo-propose": { const t = prompt("Escribe la evolución a proponer (ej. cambiar orden de turnos):"); if (t && t.trim()) { addProposal(t.trim(), "Alfredo", r.id); renderSheet(); } break; }
+    case "evo-snapshot": { const v = saveVersion(r, "Versión guardada por ti"); renderSheet(); toast("📸 Versión v" + v.n + " guardada."); break; }
+    case "evo-revert": { const v = revertToVersion(btn.dataset.id, state.rooms); persist(); refreshAll(); renderSheet(); toast(v ? "↩️ Revertido a v" + v.n + " (se guardó copia previa)." : "No se encontró esa versión.", v ? "ok" : "bad"); break; }
     case "sheet-tab": sheetTab = btn.dataset.tab; renderSheet(); break;
     case "install-pwa": handleInstall(); break;
     case "pick-topic": {

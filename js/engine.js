@@ -2,6 +2,10 @@
 import { generateCompletion } from "./api.js";
 import { MODES, LENGTHS } from "./templates.js";
 import { uid } from "./store.js";
+import {
+  routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
+  recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
+} from "./evolution.js";
 import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 
 const WINDOW = 16; // mensajes recientes que se pasan completos
@@ -197,6 +201,7 @@ export function buildPrompts(room, speaker) {
     toolsInstructions(tools),
     room.mode === "autonomous" ? workInstructions(room) : "",
     room.mode === "autonomous" ? autonomousRoleHint(speaker) : "",
+    evoBlock(room),
     "Todos los personajes son adultos."
   ]
     .filter((l) => l !== "")
@@ -268,8 +273,142 @@ function tidyReply(text, speaker, room) {
   return t.trim();
 }
 
+
+/* ================= 🧬 Evolution X: decisión automática por turno ================= */
+
+let currentDecision = null;
+
+function evoBlock(room) {
+  const d = currentDecision;
+  if (!d || d.roomId !== room.id) return "";
+  return evolutionPrompt(room, d.level, [omegaPrompt(room, d.level, d.budget), d.extra || ""].filter(Boolean).join("\n"));
+}
+
+/** Decide nivel cognitivo, agente(s) y presupuesto ANTES del turno. */
+export function planTurn(room, forcedId = null) {
+  const routed = routeLevel(room);
+  setModelContext(routed.level);
+  const fallback = pickNextSpeaker(room, null);
+  const pick = room.mode === "hybrid"
+    ? { speaker: null, supporters: [], reason: "Modo híbrido: todas las mentes activas participan." }
+    : (chooseAgents(room, routed.level, forcedId, fallback) || { speaker: fallback, supporters: [], reason: "" });
+  const budget = extraCallBudget(routed.level);
+  const d = { roomId: room.id, level: routed.level, reason: routed.reason, speaker: pick.speaker, supporters: pick.supporters || [], agentReason: pick.reason, budget, extra: "", systems: activeSystems(routed.level, budget) };
+  try { recommendLineup(room, routed.level); } catch {}
+  currentDecision = d;
+  return d;
+}
+
+export function getCurrentDecision() { return currentDecision; }
+
+function isAbort(e, signal) { return e?.name === "AbortError" || !!signal?.aborted; }
+
+async function auxCall(systemPrompt, userPrompt, maxTokens, signal, images) {
+  const res = await generateCompletion({ systemPrompt, userPrompt, maxTokens, temperature: 0.7, signal, images });
+  return res;
+}
+
+function recentText(room, n = 6) {
+  return (room.messages || []).slice(-n).filter((m) => m.role !== "system").map((m) => (m.role === "user" ? "Alfredo" : m.name) + ": " + String(m.text || "").slice(0, 300)).join("\n");
+}
+
+/** Ejecuta los sistemas que requieren llamadas extra, respetando el presupuesto de cómputo. */
+async function runExtraSystems(room, d, speaker, signal, onStatus, images) {
+  let used = 0;
+  const notes = [];
+  const info = { supporters: [], parallel: null, refined: false };
+  const topic = (room.topic || "").trim() || "un tema libre";
+  const level = d.level;
+
+  // Parallel Worlds / Hypothesis Engine / Strategic Simulator (N5–N6)
+  if ((level === 5 || level === 6) && used < d.budget) {
+    if (onStatus) onStatus("🌐 Explorando mundos paralelos…");
+    try {
+      const r = await auxCall(
+        "Eres un simulador estratégico neutral. Responde SOLO en este formato, en español, breve:\nMUNDO A: enfoque o hipótesis + riesgo principal\nMUNDO B: enfoque o hipótesis distinto + riesgo principal\nGANADOR: cuál conviene y por qué (1 línea)",
+        'Tema: "' + topic + '".\nÚltimos mensajes:\n' + recentText(room) + "\n\nExplora dos mundos/soluciones que compitan.",
+        320, signal, null);
+      used++;
+      const t = extractTags(r.text).clean;
+      const worlds = t.split("\n").filter((l) => /mundo|hip[oó]tesis/i.test(l)).slice(0, 3);
+      const win = (t.split("\n").find((l) => /ganador/i.test(l)) || "").replace(/^\**\s*ganador\s*:?\**\s*/i, "");
+      info.parallel = { strategy: level === 5 ? "Mundos paralelos + hipótesis en competencia" : "Mundos paralelos + simulación estratégica", worlds, winner: win.slice(0, 160), outcome: t, hypothesis: topic };
+      notes.push("MUNDOS PARALELOS (análisis previo, úsalo y mejóralo si puedes):\n" + t.slice(0, 900));
+    } catch (e) { if (isAbort(e, signal)) throw e; }
+  }
+
+  // Colaboración: un agente de apoyo aporta su ángulo (N3/N5/N6)
+  if (d.supporters && d.supporters.length && used < d.budget && room.mode !== "hybrid") {
+    const sup = d.supporters[0];
+    try {
+      const r = await auxCall(
+        "Eres " + sup.name + (sup.title ? ' ("' + sup.title + '")' : "") + ", persona ADULTA. Personalidad: " + (sup.personality || "adulto con opinión propia") + ". Da un aporte breve (1–2 líneas) para que " + speaker.name + " lo retome. Español mexicano.",
+        'Tema: "' + topic + '".\nÚltimos mensajes:\n' + recentText(room, 4),
+        140, signal, images && images.length ? images : null);
+      used++;
+      const t = extractEvoTags(extractTags(r.text).clean).clean.replace(/\s+/g, " ").slice(0, 320);
+      if (t) {
+        info.supporters.push(sup.name);
+        notes.push("APORTE DE TU COMPAÑERO " + sup.name + " (retómalo, compleméntalo o discútelo por su nombre): " + t);
+      }
+    } catch (e) { if (isAbort(e, signal)) throw e; }
+  }
+  d.extra = notes.join("\n\n");
+  return { used, info };
+}
+
+/** Deep Think Loop (N6) y crítico independiente, dentro del presupuesto restante. */
+async function postTurnSystems(room, msg, d, used, signal, info) {
+  const level = d.level;
+  if (level >= 6 && used < d.budget && msg.text && msg.text.length > 20 && !signal?.aborted) {
+    try {
+      const r = await auxCall(
+        "Eres un revisor experto. Mejora la intervención: corrige errores, quita relleno y hazla más clara y sólida, manteniendo la misma voz, postura y largo aproximado. Devuelve SOLO la intervención mejorada.",
+        'Tema: "' + (room.topic || "") + '".\nIntervención de ' + msg.name + ":\n" + msg.text,
+        600, signal, null);
+      used++;
+      const t = extractEvoTags(extractTags(r.text).clean).clean;
+      if (t && t.length > 20) { info.refinedFrom = msg.text; msg.text = t; info.refined = true; }
+    } catch (e) { if (isAbort(e, signal)) throw e; }
+  }
+  return used;
+}
+
+export async function runCritic(room, msg, traceId, signal) {
+  const r = await auxCall(
+    "Eres un evaluador independiente. Califica la intervención de 0 a 10 en tres criterios. Responde SOLO: coherencia: N, fundamento: N, novedad: N",
+    'Tema: "' + (room.topic || "") + '".\nÚltimos mensajes:\n' + recentText(room, 4) + "\n\nIntervención a evaluar de " + msg.name + ":\n" + msg.text,
+    60, signal, null);
+  const parsed = parseCritic(r.text);
+  if (parsed) recordCritic(traceId, parsed, r.model);
+  return parsed;
+}
+
+function finishTurn(room, msg, d, info, used, tags) {
+  msg.evoTags = undefined;
+  const decision = d || { level: 3, reason: "" };
+  msg.level = decision.level;
+  msg.badge = (msg.badge || "") + " · N" + decision.level + (info.refined ? " · 🔁" : "") + (info.supporters && info.supporters.length ? " · 🤝" + info.supporters.join(", ") : "");
+  const rec = recordTurn(room, msg, decision, { supporters: info.supporters, parallel: info.parallel, extraCalls: used, tags });
+  try { omegaAfterTurn(room, msg, decision, rec, { supporters: info.supporters, systems: activeSystems(decision.level, decision.budget || 0) }); } catch {}
+  logBudget(room, decision.level, decision.budget || 0, used, (info.parallel ? "mundos paralelos " : "") + (info.supporters && info.supporters.length ? "apoyo " : "") + (info.refined ? "deep think " : ""));
+  msg.traceId = rec.trace.id;
+  return msg;
+}
+
+export function stripEvo(text) {
+  return extractEvoTags(text);
+}
+
 /** Ejecuta un turno del agente indicado. Devuelve el mensaje creado. */
-export async function runAgentTurn(room, speaker, signal, onStatus = null) {
+export async function runAgentTurn(room, speaker, signal, onStatus = null, decision = null) {
+  const d = decision && decision.roomId === room.id ? decision : planTurn(room, null);
+  currentDecision = d;
+  d.extra = "";
+  const imagesPre = recentImages(room).map((m) => m.image);
+  const ex = await runExtraSystems(room, d, speaker, signal, onStatus, imagesPre);
+  let used = ex.used;
+  const info = ex.info;
   const built = buildPrompts(room, speaker);
   const { systemPrompt, userPrompt, images } = built;
   const maxTokens = room.mode === "autonomous" ? Math.max(built.maxTokens, 1800) : built.maxTokens;
@@ -312,10 +451,12 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null) {
     }
   }
 
+  const evo = extractEvoTags(text);
+  text = evo.clean;
   const applied = applyLocalTools(room, speaker, tidyReply(text, speaker, room), tools);
   let finalText = applied.text;
   // quitar cualquier BUSCAR o ENTREGABLE sobrante
-  finalText = extractTags(extractDeliverables(finalText).clean).clean;
+  finalText = extractEvoTags(extractTags(extractDeliverables(finalText).clean).clean).clean;
   const dels = applied.deliverables || [];
   const msg = {
     id: uid("m"),
@@ -329,10 +470,22 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null) {
     deliverables: dels.map((d) => d.id),
     badge: `${res.keyLabel} · ${(res.latencyMs / 1000).toFixed(1)}s${images.length ? " · 👁️" : ""}`,
     model: res.model,
+    provider: res.provider,
+    keyLabel: res.keyLabel,
     at: Date.now()
   };
+  used = await postTurnSystems(room, msg, d, used, signal, info);
+  finishTurn(room, msg, d, info, used, evo.tags);
+  if (d.budget - used >= 1 && (d.level >= 4 || state_turnMod())) {
+    try { await runCritic(room, msg, msg.traceId, signal); used++; } catch (e) { if (isAbort(e, signal)) throw e; }
+  }
   return msg;
 }
+
+function state_turnMod() {
+  return (room_turn_counter++ % 3) === 2;
+}
+let room_turn_counter = 0;
 
 
 /* ================= 🧬 Modo Híbrido (Mente Colmena) ================= */
@@ -434,6 +587,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     len.instruction,
     ctx.imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas y habla de lo que se ve en ellas." : "",
     toolsInstructions(tools),
+    evoBlock(room),
     "Todos los personajes son adultos."
   ].filter((l) => l !== "").join("\n");
   let userPrompt = [...ctx.parts, ctx.cue, "Aportes internos de las mentes (privados, no los cites como citas):\n" + aportes, "Ahora escribe la respuesta fusionada de la 🧬 Mente Híbrida."].join("\n\n");
@@ -465,9 +619,11 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     }
   }
   const applied = applyLocalTools(room, HYBRID_SPEAKER, tidyReply(text, HYBRID_SPEAKER, room), tools);
-  const finalText = extractTags(extractDeliverables(applied.text).clean).clean;
+  const evoH = extractEvoTags(applied.text);
+  const finalText = extractTags(extractDeliverables(evoH.clean).clean).clean;
   const dels = applied.deliverables || [];
-  return {
+  const dH = currentDecision && currentDecision.roomId === room.id ? currentDecision : planTurn(room, null);
+  const hmsg = {
     id: uid("m"),
     role: "agent",
     agentId: HYBRID_SPEAKER.id,
@@ -481,6 +637,9 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     deliverables: dels.map((d) => d.id),
     badge: `${contributions.length} mentes · ${res.keyLabel} · ${((Date.now() - t0) / 1000).toFixed(1)}s${images.length ? " · 👁️" : ""}`,
     model: res.model,
+    provider: res.provider,
+    keyLabel: res.keyLabel,
     at: Date.now()
   };
+  return finishTurn(room, hmsg, dH, { supporters: contributions.map((c) => c.name) }, 0, evoH.tags);
 }

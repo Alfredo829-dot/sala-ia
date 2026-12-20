@@ -339,3 +339,16 @@ body.kb-open .dock { padding-bottom: 8px; }
 .deliv-pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: inherit; font-size: 14.5px; line-height: 1.5; margin: 6px 0 2px; max-width: 100%; }
 .deliv-actions { margin-top: 6px; gap: 6px; }
 .aporte { border-left: 3px solid var(--c, #c084fc); padding: 2px 0 2px 8px; margin: 6px 0; }
+
+/* 🧬 Evolution X v4.0 */
+.evo-chip { flex: 0 0 auto; font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid #6d4aff; color: #d8ccff; background: rgba(109, 74, 255, 0.14); white-space: nowrap; cursor: pointer; }
+.evo-sec { margin: 0 0 14px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.evo-sec h3 { margin: 0 0 6px; font-size: 14px; }
+.evo-item { font-size: 13px; padding: 5px 0; border-top: 1px dashed var(--line); line-height: 1.35; word-break: break-word; }
+.evo-item:first-of-type { border-top: 0; }
+.evo-muted { color: var(--muted); font-size: 12.5px; }
+.evo-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.evo-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 3px 0; }
+.evo-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.evo-table th, .evo-table td { padding: 4px 3px; border-bottom: 1px solid var(--line); text-align: left; }
+.evo-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); margin: 2px 2px 0 0; }
