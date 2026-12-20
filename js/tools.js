@@ -280,7 +280,37 @@ export async function webSearch(query, signal = null) {
 
 /* ---------------- Etiquetas de herramientas en las respuestas ---------------- */
 
-const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+
+// [[ENTREGABLE: Título | contenido]] — el contenido puede tener varias líneas; termina en ]] o al final del texto
+const ENTREGABLE_RE = /\[\[?\s*ENTREGABLE\s*:\s*([\s\S]*?)(?:\]\]|$)/gi;
+
+export function extractDeliverables(text) {
+  const deliverables = [];
+  const clean = String(text || "").replace(ENTREGABLE_RE, (_, body) => {
+    const raw = String(body || "").trim();
+    if (!raw) return "";
+    let title = "Entregable";
+    let content = raw;
+    const pipe = raw.indexOf("|");
+    const nl = raw.indexOf("\n");
+    if (pipe >= 0 && (nl < 0 || pipe < nl) && pipe < 120) {
+      title = raw.slice(0, pipe).trim() || title;
+      content = raw.slice(pipe + 1).trim();
+    } else if (nl > 0 && nl < 120) {
+      title = raw.slice(0, nl).replace(/[:：]\s*$/, "").trim() || title;
+      content = raw.slice(nl + 1).trim();
+    }
+    content = content.replace(/^```(?:markdown|md|html)?\s*\n?/i, "").replace(/\n?```\s*$/, "").trim();
+    if (content) deliverables.push({ title: title.slice(0, 120), content: content.slice(0, 20000) });
+    return "";
+  });
+  return { clean: clean.trim(), deliverables };
+}
+
+export function isHtmlDeliverable(content) {
+  return /<!doctype html|<html[\s>]|<(?:div|section|body|h1|table|style)[\s>]/i.test(String(content || ""));
+}
 
 export function extractTags(text) {
   const tags = [];
@@ -297,15 +327,63 @@ export function findSearchTag(text) {
   return t ? t.arg : null;
 }
 
-/** Aplica CALC / NOTA / VOTO y devuelve { text, tools } listo para mostrar. */
+/* ---------------- Tareas de Alfredo ---------------- */
+
+export function ensureWork(room) {
+  room.tasks = Array.isArray(room.tasks) ? room.tasks : [];
+  room.deliverables = Array.isArray(room.deliverables) ? room.deliverables : [];
+  room.taskSeq = Math.max(Number(room.taskSeq) || 0, ...room.tasks.map((t) => Number(t.n) || 0));
+}
+
+export function addTask(room, text, by = "Alfredo") {
+  ensureWork(room);
+  const t = String(text || "").replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim().slice(0, 300);
+  if (!t) return null;
+  room.taskSeq += 1;
+  const task = { id: uid("t"), n: room.taskSeq, text: t, status: "pending", by, at: Date.now() };
+  room.tasks.push(task);
+  return task;
+}
+
+/** Agrega una o varias tareas (una por línea). */
+export function addTasksFromText(room, text, by = "Alfredo") {
+  return String(text || "").split(/\n+/).map((l) => addTask(room, l, by)).filter(Boolean);
+}
+
+export function pendingTasks(room) {
+  return (room.tasks || []).filter((t) => t.status !== "done");
+}
+
+function findTask(room, ref) {
+  const raw = String(ref || "").trim();
+  const num = /#?\s*(\d+)/.exec(raw);
+  if (num) {
+    const n = Number(num[1]);
+    const byN = room.tasks.find((t) => t.n === n);
+    if (byN) return byN;
+  }
+  const norm = raw.toLowerCase().replace(/#\d+/g, "").trim();
+  if (norm.length >= 4) {
+    return room.tasks.find((t) => t.status !== "done" && (t.text.toLowerCase().includes(norm) || norm.includes(t.text.toLowerCase()))) || null;
+  }
+  return null;
+}
+
+/** Aplica CALC / NOTA / VOTO / TAREA / HECHO / ENTREGABLE y devuelve { text, tools, deliverables } listo para mostrar. */
 export function applyLocalTools(room, speaker, text, enabled = true) {
-  const { clean, tags } = extractTags(text);
+  ensureWork(room);
+  const ent = extractDeliverables(text);
+  const { clean, tags } = extractTags(ent.clean);
   const tools = [];
-  if (!enabled) return { text: clean, tools };
+  const deliverables = [];
+  const autonomous = room.mode === "autonomous";
+  const workOn = enabled || autonomous;
+  if (!enabled && !autonomous) return { text: clean, tools, deliverables };
   room.board = Array.isArray(room.board) ? room.board : [];
   room.votes = Array.isArray(room.votes) ? room.votes : [];
   let calcCount = 0;
   for (const tag of tags) {
+    if (!enabled && !["TAREA", "HECHO"].includes(tag.kind)) continue;
     if (tag.kind === "CALC" && calcCount < 2) {
       calcCount++;
       try {
@@ -321,13 +399,46 @@ export function applyLocalTools(room, speaker, text, enabled = true) {
       tools.push({ type: "nota", label: "📝 Anotó en pizarra", detail: note });
     } else if (tag.kind === "VOTO") {
       const option = tag.arg.slice(0, 80);
-      // un voto por agente: el nuevo reemplaza al anterior
       room.votes = room.votes.filter((v) => v.agentId !== speaker.id);
       room.votes.push({ agentId: speaker.id, by: speaker.name, emoji: speaker.emoji, color: speaker.color, option, at: Date.now() });
       tools.push({ type: "voto", label: `🗳️ Votó: ${option}` });
+    } else if (tag.kind === "TAREA" && workOn) {
+      const alfredoHasTasks = room.tasks.some((t) => t.by === "Alfredo");
+      if (!autonomous) continue;
+      if (alfredoHasTasks) continue;
+      if (room.tasks.length >= 8) continue;
+      const task = addTask(room, tag.arg, speaker.name);
+      if (task) tools.push({ type: "tarea", label: `➕ Propuso tarea #${task.n}`, detail: task.text });
+    } else if (tag.kind === "HECHO" && workOn) {
+      const task = findTask(room, tag.arg);
+      if (task && task.status !== "done") {
+        task.status = "done";
+        task.doneBy = speaker.name;
+        task.doneAt = Date.now();
+        tools.push({ type: "hecho", label: `✅ Terminó tarea #${task.n}`, detail: task.text });
+      } else if (task) {
+        tools.push({ type: "hecho", label: `✅ Tarea #${task.n} ya estaba hecha` });
+      }
     }
   }
-  return { text: clean, tools };
+  if (workOn) {
+    for (const d of ent.deliverables.slice(0, 2)) {
+      const item = {
+        id: uid("d"),
+        title: d.title,
+        content: d.content,
+        format: isHtmlDeliverable(d.content) ? "html" : "md",
+        by: speaker.name,
+        emoji: speaker.emoji,
+        color: speaker.color,
+        at: Date.now()
+      };
+      room.deliverables.push(item);
+      if (room.deliverables.length > 40) room.deliverables = room.deliverables.slice(-40);
+      deliverables.push(item);
+    }
+  }
+  return { text: clean, tools, deliverables };
 }
 
 export function voteTally(room) {
@@ -341,11 +452,21 @@ export function voteTally(room) {
 }
 
 export function pizarraCount(room) {
-  return (room.board?.length || 0) + (room.votes?.length || 0);
+  return (room.board?.length || 0) + (room.votes?.length || 0) + pendingTasks(room).length + (room.deliverables?.length || 0);
 }
 
 export function pizarraSummaryText(room) {
   const lines = [`📝 Pizarra — ${room.name}`, `Tema: ${room.topic || "(sin tema)"}`, ""];
+  if ((room.tasks || []).length) {
+    lines.push("✅ Mis tareas:");
+    for (const t of room.tasks) lines.push(`- ${t.status === "done" ? "[x]" : "[ ]"} #${t.n} ${t.text}`);
+    lines.push("");
+  }
+  if ((room.deliverables || []).length) {
+    lines.push("📦 Entregables:");
+    for (const d of room.deliverables) lines.push(`- ${d.title} (${d.by})`);
+    lines.push("");
+  }
   const tally = voteTally(room);
   if (tally.length) {
     lines.push("🗳️ Votación:");
@@ -356,6 +477,6 @@ export function pizarraSummaryText(room) {
     lines.push("📌 Notas:");
     for (const n of room.board) lines.push(`- ${n.text} — ${n.by}`);
   }
-  if (!tally.length && !(room.board || []).length) lines.push("(La pizarra está vacía)");
+  if (!tally.length && !(room.board || []).length && !(room.tasks || []).length && !(room.deliverables || []).length) lines.push("(La pizarra está vacía)");
   return lines.join("\n");
 }

@@ -41,6 +41,9 @@ export function createRoomFromPreset(presetId, customName = "") {
     summaryUpto: 0,
     board: [],
     votes: [],
+    tasks: [],
+    taskSeq: 0,
+    deliverables: [],
     turns: 0,
     rrIndex: 0,
     createdAt: now,
@@ -75,6 +78,9 @@ export function loadState() {
       r.summaryUpto = Number(r.summaryUpto) || 0;
       r.board = Array.isArray(r.board) ? r.board : [];
       r.votes = Array.isArray(r.votes) ? r.votes : [];
+      r.tasks = Array.isArray(r.tasks) ? r.tasks : [];
+      r.deliverables = Array.isArray(r.deliverables) ? r.deliverables : [];
+      r.taskSeq = Math.max(Number(r.taskSeq) || 0, ...r.tasks.map((t) => Number(t.n) || 0));
     }
     if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
     return s;

@@ -7,8 +7,8 @@ import {
   exportBackup, importBackup, roomToText, uid, MAX_AGENTS
 } from "./store.js";
 import { ROOM_PRESETS, MODES, LENGTHS, DELAYS, STARTER_TOPICS, AGENT_COLORS, AGENT_EMOJIS } from "./templates.js";
-import { activeAgents, pickNextSpeaker, runAgentTurn } from "./engine.js";
-import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText } from "./tools.js";
+import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER } from "./engine.js";
+import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks } from "./tools.js";
 
 const state = loadState();
 let deferredInstallPrompt = null;
@@ -123,6 +123,27 @@ function toolsHtml(m) {
   }).join("") + `</div>`;
 }
 
+function deliverableCardHtml(d) {
+  return `<div class="deliv-card" style="--c:${esc(d.color || "#c084fc")}">
+    <div class="deliv-head"><span>📦 <b>${esc(d.title)}</b></span><span class="small muted">${esc(d.emoji || "")} ${esc(d.by || "")} · .${d.format === "html" ? "html" : "md"}</span></div>
+    <details class="deliv-body"><summary>Ver contenido</summary><pre class="deliv-pre">${esc(d.content || "")}</pre></details>
+    <div class="row deliv-actions">
+      <button class="btn btn-sm" data-action="copy-deliv" data-id="${esc(d.id)}">📋 Copiar</button>
+      <button class="btn btn-sm" data-action="dl-deliv" data-id="${esc(d.id)}" data-fmt="md">⬇ .md</button>
+      <button class="btn btn-sm" data-action="dl-deliv" data-id="${esc(d.id)}" data-fmt="html">⬇ .html</button>
+    </div></div>`;
+}
+
+function deliverablesHtml(r, m) {
+  if (!Array.isArray(m.deliverables) || !m.deliverables.length) return "";
+  return m.deliverables.map((id) => (r.deliverables || []).find((d) => d.id === id)).filter(Boolean).map(deliverableCardHtml).join("");
+}
+
+function contributionsHtml(m) {
+  if (!m.hybrid || !Array.isArray(m.contributions) || !m.contributions.length) return "";
+  return `<details class="tool-chip aportes"><summary>🧠 Ver aportes (${m.contributions.length} mentes)</summary><div class="tool-detail">${m.contributions.map((c) => `<div class="aporte" style="--c:${esc(c.color || "#c084fc")}"><b>${esc(c.emoji || "")} ${esc(c.name)}:</b> ${esc(c.text)}</div>`).join("")}</div></details>`;
+}
+
 function messageHtml(r, m) {
   if (m.role === "system") return `<div class="msg system">${esc(m.text)}</div>`;
   if (m.role === "user") {
@@ -133,10 +154,10 @@ function messageHtml(r, m) {
       <div class="msg-head"><span class="msg-avatar">🙋</span><span class="msg-name">Alfredo</span></div>
       ${img}${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}</div>`;
   }
-  const title = agentTitle(r, m.agentId);
+  const title = m.hybrid ? "Varias mentes, una sola voz" : agentTitle(r, m.agentId);
   return `<div class="msg" style="--c:${esc(m.color || "#7c5cff")}">
     <div class="msg-head"><span class="msg-avatar">${esc(m.emoji || "🙂")}</span><span class="msg-name">${esc(m.name)}</span>${title ? `<span class="msg-title">${esc(title)}</span>` : ""}${m.badge ? `<span class="msg-badge">${esc(m.badge)}</span>` : ""}</div>
-    <div class="msg-text">${esc(m.text)}</div>${toolsHtml(m)}</div>`;
+    ${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}${deliverablesHtml(r, m)}${toolsHtml(m)}${contributionsHtml(m)}</div>`;
 }
 
 function typingHtml() {
@@ -387,6 +408,11 @@ function sleep(ms, runId) {
 function ensureReady() {
   readTopicFromInput();
   const r = room();
+  if (!r.topic && r.mode === "autonomous" && (r.tasks || []).length) {
+    r.topic = "Mis tareas";
+    $("#topic-input").value = r.topic;
+    persist();
+  }
   if (!r.topic) {
     const hasImage = r.messages.some((m) => m.image);
     if (hasImage) {
@@ -417,10 +443,20 @@ function startLoop() {
   if (loop.status === "running") return;
   const wasPaused = loop.status === "paused";
   const wasBusy = loop.busy;
+  if (r.mode === "autonomous" && (r.tasks || []).length && !pendingTasks(r).length) {
+    toast("✅ Todas tus tareas están listas. Agrega otra en 📝 Pizarra.");
+    return;
+  }
   loop.status = "running";
   loop.statusText = "";
   if (!wasPaused) {
-    r.messages.push({ id: uid("m"), role: "system", text: `▶ Inició la plática sobre: “${r.topic}”`, at: Date.now() });
+    const pend0 = pendingTasks(r);
+    const startText = r.mode === "autonomous"
+      ? (pend0.length ? `🤖 El equipo empezó a trabajar en tus ${pend0.length} tarea${pend0.length > 1 ? "s" : ""} pendiente${pend0.length > 1 ? "s" : ""}` : `🤖 El equipo empezó a trabajar sobre: “${r.topic}”`)
+      : r.mode === "hybrid"
+        ? `🧬 La Mente Híbrida empezó sobre: “${r.topic}”`
+        : `▶ Inició la plática sobre: “${r.topic}”`;
+    r.messages.push({ id: uid("m"), role: "system", text: startText, at: Date.now() });
     persist();
     appendMessage(r.messages[r.messages.length - 1]);
   }
@@ -486,7 +522,8 @@ async function tick(runId, single = false) {
   if (!single && loop.status !== "running") return;
   const r = room();
 
-  const speaker = pickNextSpeaker(r, loop.forcedNext);
+  const hybrid = r.mode === "hybrid";
+  const speaker = hybrid ? HYBRID_SPEAKER : pickNextSpeaker(r, loop.forcedNext);
   if (!speaker) {
     toast("No hay agentes activos en la sala.", "bad");
     stopLoop("⏹ Sin agentes activos");
@@ -503,9 +540,10 @@ async function tick(runId, single = false) {
   let waitMs = (Number(r.delay) || 3) * 1000;
   let ok = false;
   try {
-    const msg = await runAgentTurn(r, speaker, loop.abort.signal, (t) => {
+    const onSt = (t) => {
       if (runId === loop.runId) setStatusText(t);
-    });
+    };
+    const msg = hybrid ? await runHybridTurn(r, loop.abort.signal, onSt) : await runAgentTurn(r, speaker, loop.abort.signal, onSt);
     if (runId !== loop.runId) return;
     r.messages.push(msg);
     r.turns += 1;
@@ -557,6 +595,19 @@ async function tick(runId, single = false) {
     updateStatus();
     return;
   }
+  if (ok && r.mode === "autonomous" && (r.tasks || []).length && !pendingTasks(r).length) {
+    loop.status = "paused";
+    loop.statusText = "✅ Todas tus tareas están listas";
+    const note = { id: uid("m"), role: "system", text: "✅ Todas tus tareas están listas", at: Date.now() };
+    r.messages.push(note);
+    persist();
+    appendMessage(note);
+    toast("✅ Todas tus tareas están listas", "ok");
+    updateControls();
+    updateStatus();
+    if (sheetKind === "pizarra") renderSheet();
+    return;
+  }
   if (ok) setStatusText(`En vivo · siguiente en ${Math.round(waitMs / 1000)}s`);
   const still = await sleep(waitMs, runId);
   if (!still || loop.status !== "running") return;
@@ -564,11 +615,33 @@ async function tick(runId, single = false) {
   tick(runId);
 }
 
+function taskAddedNote(r, added) {
+  const note = { id: uid("m"), role: "system", text: `✅ ${added.length > 1 ? added.length + " tareas agregadas" : "Tarea agregada"}: ${added.map((t) => "#" + t.n + " " + t.text).join(" · ")}`, at: Date.now() };
+  r.messages.push(note);
+  appendMessage(note);
+  updatePizarraBadge();
+}
+
 function doIntervene() {
   const ta = $("#intervene-text");
   const text = ta.value.trim();
   if (!text && !pendingImage) return;
   const r = room();
+  const slash = /^[/](?:tarea|task)s?\b[:\s]*([\s\S]*)$/i.exec(text);
+  const directOrder = r.mode === "autonomous" && text && !pendingImage && !slash && !(r.tasks || []).some((t) => t.status !== "done") && loop.status !== "running";
+  if (slash || directOrder) {
+    const body = slash ? slash[1].trim() : text;
+    if (!body) { toast("✍️ Escribe la tarea después de /tarea"); return; }
+    const added = addTasksFromText(r, body, "Alfredo");
+    ta.value = "";
+    ta.style.height = "auto";
+    persist();
+    taskAddedNote(r, added);
+    if (r.mode !== "autonomous") toast("🤖 Tareas guardadas. Activa 🤖 Autónomo en ⚙️ → Sala para que las trabajen.");
+    else if (loop.status === "running" && !loop.busy) { clearTimer(); loop.runId++; tick(loop.runId); }
+    else toast("🤖 Tarea guardada. Toca ▶ Iniciar para que el equipo la trabaje.");
+    return;
+  }
   const msg = { id: uid("m"), role: "user", name: "Alfredo", text, at: Date.now() };
   if (pendingImage) msg.image = pendingImage;
   r.messages.push(msg);
@@ -592,7 +665,7 @@ function doIntervene() {
 
 function clearConversation() {
   const r = room();
-  if (!r.messages.length && !(r.board || []).length) return;
+  if (!r.messages.length && !(r.board || []).length && !(r.deliverables || []).length) return;
   if (!confirm("¿Limpiar la conversación y la pizarra de esta sala? Los agentes se quedan igual.")) return;
   stopLoop("");
   r.messages = [];
@@ -601,6 +674,7 @@ function clearConversation() {
   r.summaryUpto = 0;
   r.board = [];
   r.votes = [];
+  r.deliverables = [];
   persist();
   rerenderMessages();
   updateStatus();
@@ -745,8 +819,8 @@ function moreSettingsHtml() {
         <button class="btn" data-action="backup-export">⬇ Exportar JSON</button>
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div></div>
-    <div class="card"><h3>ℹ️ Sala IA v3</h3>
-      <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos.</p></div>`;
+    <div class="card"><h3>ℹ️ Sala IA v3.1</h3>
+      <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
 function pizarraSheetHtml() {
@@ -754,7 +828,25 @@ function pizarraSheetHtml() {
   const tally = voteTally(r);
   const total = (r.votes || []).length;
   const notes = [...(r.board || [])].reverse();
+  const tasks = r.tasks || [];
+  const pend = tasks.filter((t) => t.status !== "done").length;
+  const delivs = [...(r.deliverables || [])].reverse();
+  const draft = ($("#task-input")?.value) || "";
   return sheetShell("📝 Pizarra", null, `
+    <div class="card tasks-card"><div class="row between"><h3 style="margin:0">✅ Mis Tareas</h3><span class="small muted">${pend} pendiente${pend === 1 ? "" : "s"} · ${tasks.length - pend} hecha${tasks.length - pend === 1 ? "" : "s"}</span></div>
+      <div class="task-add"><textarea id="task-input" class="textarea-input" rows="2" maxlength="1200" placeholder="Escribe una tarea (o varias, una por línea)">${esc(draft)}</textarea>
+        <button class="btn btn-primary" data-action="add-task">➕ Agregar</button></div>
+      <span class="help">Tú pones las tareas. En modo 🤖 Autónomo el equipo las trabaja en orden. También puedes escribir <b>/tarea ...</b> abajo.</span>
+      <div class="task-list">${tasks.length ? tasks.map((t) => `<div class="task-item ${t.status === "done" ? "done" : ""}">
+          <button class="task-check" data-action="toggle-task" data-id="${esc(t.id)}" aria-label="Marcar">${t.status === "done" ? "✅" : "⬜"}</button>
+          <div class="task-text"><b>#${t.n}</b> ${esc(t.text)}${t.doneBy ? ` <span class="small muted">· ${esc(t.doneBy)}</span>` : ""}${t.by && t.by !== "Alfredo" ? ` <span class="small muted">· propuesta por ${esc(t.by)}</span>` : ""}</div>
+          <button class="task-del" data-action="delete-task" data-id="${esc(t.id)}" aria-label="Borrar tarea">✕</button>
+        </div>`).join("") : `<div class="muted small" style="margin-top:8px">Todavía no hay tareas. Escribe la primera arriba.</div>`}</div>
+      ${r.mode !== "autonomous" && pend ? `<button class="btn btn-full" style="margin-top:8px" data-action="go-autonomous">🤖 Trabajar mis tareas en modo Autónomo</button>` : ""}
+    </div>
+    <div class="card"><h3>📦 Entregables</h3>
+      ${delivs.length ? delivs.map(deliverableCardHtml).join("") : `<div class="muted small">Aquí aparecen los trabajos terminados que entregue el equipo.</div>`}
+    </div>
     <div class="row" style="margin-bottom:10px">
       <button class="btn" data-action="copy-pizarra">📋 Copiar resumen</button>
       <button class="btn btn-danger" data-action="clear-pizarra">🧹 Vaciar</button>
@@ -1134,12 +1226,61 @@ document.addEventListener("click", (e) => {
     case "copy-conv": copyText(roomToText(r, false), "📋 Conversación copiada."); break;
     case "export-md": downloadText(`sala-ia-${safeName(r.name)}.md`, roomToText(r, true), "text/markdown"); break;
     case "export-txt": downloadText(`sala-ia-${safeName(r.name)}.txt`, roomToText(r, false)); break;
+    case "add-task": {
+      const inp = $("#task-input");
+      const val = (inp?.value || "").trim();
+      if (!val) { toast("✍️ Escribe la tarea primero."); inp?.focus(); break; }
+      const added = addTasksFromText(r, val, "Alfredo");
+      if (inp) inp.value = "";
+      persist();
+      taskAddedNote(r, added);
+      renderSheet();
+      updatePizarraBadge();
+      break;
+    }
+    case "toggle-task": {
+      const t = (r.tasks || []).find((x) => x.id === btn.dataset.id);
+      if (t) {
+        t.status = t.status === "done" ? "pending" : "done";
+        if (t.status === "done") t.doneBy = "Alfredo"; else delete t.doneBy;
+        persist(); renderSheet(); updatePizarraBadge();
+      }
+      break;
+    }
+    case "delete-task": {
+      r.tasks = (r.tasks || []).filter((x) => x.id !== btn.dataset.id);
+      persist(); renderSheet(); updatePizarraBadge();
+      break;
+    }
+    case "go-autonomous":
+      r.mode = "autonomous"; persist(); closeSheet(); refreshAll();
+      toast("🤖 Modo Autónomo activado. Toca ▶ Iniciar.");
+      break;
+    case "copy-deliv": {
+      const d = (r.deliverables || []).find((x) => x.id === btn.dataset.id);
+      if (d) copyText(d.content, "📋 Entregable copiado.");
+      break;
+    }
+    case "dl-deliv": {
+      const d = (r.deliverables || []).find((x) => x.id === btn.dataset.id);
+      if (!d) break;
+      const base = safeName(d.title) || "entregable";
+      if (btn.dataset.fmt === "html") {
+        const isHtml = /<html[\s>]|<!doctype/i.test(d.content);
+        const html = isHtml ? d.content : `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(d.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;line-height:1.55}pre{white-space:pre-wrap}</style></head><body><h1>${esc(d.title)}</h1><pre>${esc(d.content)}</pre></body></html>`;
+        downloadText(`${base}.html`, html, "text/html");
+      } else {
+        downloadText(`${base}.md`, `# ${d.title}\n\n${d.content}\n`, "text/markdown");
+      }
+      break;
+    }
     case "copy-pizarra": copyText(pizarraSummaryText(r), "📋 Resumen de la pizarra copiado."); break;
     case "clear-pizarra":
-      if (!pizarraCount(r)) break;
-      if (!confirm("¿Vaciar la pizarra y los votos?")) break;
+      if (!pizarraCount(r) && !(r.tasks || []).length) break;
+      if (!confirm("¿Vaciar notas, votos y entregables? Tus tareas se quedan.")) break;
       r.board = [];
       r.votes = [];
+      r.deliverables = [];
       persist();
       updatePizarraBadge();
       renderSheet();

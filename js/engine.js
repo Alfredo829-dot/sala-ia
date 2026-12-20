@@ -1,8 +1,8 @@
-// Sala IA v3 — Motor de conversación continua entre agentes, con herramientas e imágenes.
+// Sala IA v3.1 — Motor de conversación continua entre agentes, con herramientas e imágenes.
 import { generateCompletion } from "./api.js";
 import { MODES, LENGTHS } from "./templates.js";
 import { uid } from "./store.js";
-import { toolsEnabled, extractTags, findSearchTag, webSearch, applyLocalTools, voteTally } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 
 const WINDOW = 16; // mensajes recientes que se pasan completos
 const IMAGE_CONTEXT = 14; // últimos N mensajes donde se buscan imágenes de Alfredo
@@ -79,6 +79,12 @@ function messageLine(m) {
   if (m.role === "user" && (m.image || m.imageDropped)) {
     line = `${labelOf(m)}: [📷 mandó una imagen${m.text ? " con el mensaje" : " sin texto"}]${m.text ? " " + m.text : ""}`;
   }
+  if (m.role === "agent" && Array.isArray(m.deliverables) && m.deliverables.length) {
+    for (const id of m.deliverables) {
+      const d = (room.deliverables || []).find((x) => x.id === id);
+      if (d) line += `\n   📦 Entregable "${d.title}":\n${String(d.content).slice(0, 1500)}`;
+    }
+  }
   if (m.role === "agent" && Array.isArray(m.tools) && m.tools.length) {
     const notes = m.tools.map((t) => (t.type === "buscar" ? `🔍 buscó "${t.query}"` : t.label) + (t.detail ? ": " + t.detail : ""));
     line += `\n   (${notes.join(" · ")})`;
@@ -108,7 +114,7 @@ export function recentImages(room) {
   return recent.slice(-2);
 }
 
-function toolsInstructions(enabled) {
+function toolsInstructions(enabled, autonomous = false) {
   if (!enabled) return "";
   return [
     "",
@@ -120,6 +126,42 @@ function toolsInstructions(enabled) {
     "- Si el tema pide elegir entre opciones, si Alfredo pide votar, o si ya hay votos en la pizarra, registra tu postura con [[VOTO: opción]] usando una opción corta.",
     "Las etiquetas van tal cual entre dobles corchetes; no las expliques ni las menciones en el texto."
   ].join("\n");
+}
+
+function workInstructions(room) {
+  const tasks = room.tasks || [];
+  const alfredo = tasks.some((t) => t.by === "Alfredo");
+  const lines = [
+    "",
+    "HERRAMIENTAS DE TRABAJO (escríbelas tal cual entre dobles corchetes):",
+    "- Entregar trabajo terminado: [[ENTREGABLE: Título | contenido completo en Markdown o HTML]] (puede ocupar varias líneas; ciérralo con ]]).",
+    "- Marcar una tarea terminada y revisada: [[HECHO: #N]]."
+  ];
+  if (!tasks.length) lines.push("- Como Alfredo no puso tareas, puedes proponer tareas iniciales con [[TAREA: descripción corta]].");
+  else if (alfredo) lines.push("- Las tareas las pone Alfredo: NO agregues tareas nuevas, trabaja solo las suyas.");
+  return lines.join("\n");
+}
+
+function taskListText(room) {
+  const tasks = room.tasks || [];
+  if (!tasks.length) return "✅ Tareas de Alfredo: (ninguna todavía). Si solo hay un tema general, el Estratega puede proponer tareas iniciales con [[TAREA: ...]].";
+  return "✅ Tareas de Alfredo (trabájenlas EN ORDEN, primero la pendiente con número más bajo):\n" +
+    tasks.map((t) => `${t.status === "done" ? "✅" : "⏳"} #${t.n} ${t.text}${t.status === "done" ? " (hecha" + (t.doneBy ? " por " + t.doneBy : "") + ")" : " (pendiente)"}`).join("\n");
+}
+
+function deliverablesText(room) {
+  const ds = room.deliverables || [];
+  if (!ds.length) return "";
+  return "📦 Entregables ya guardados:\n" + ds.slice(-4).map((d) => `--- "${d.title}" (por ${d.by}) ---\n${String(d.content).slice(0, 1400)}`).join("\n");
+}
+
+function autonomousRoleHint(speaker) {
+  const n = (speaker.name + " " + (speaker.title || "")).toLowerCase();
+  if (/estrateg/.test(n)) return "TU ROL: Estratega. Organiza: di qué tarea toca (#N) y cómo se va a resolver en pasos cortos; si es compleja, divídela. No repitas planes ya dichos: avanza.";
+  if (/investig/.test(n)) return "TU ROL: Investigador. Consigue datos reales con [[BUSCAR: ...]] y revisa cuentas con [[CALC: ...]] para la tarea pendiente actual. Entrega datos concretos y útiles.";
+  if (/ejecut/.test(n)) return "TU ROL: Ejecutor. Escribe el entregable REAL y TERMINADO de la tarea pendiente actual dentro de [[ENTREGABLE: Título | contenido completo]]. Nada de prometer que lo harás: hazlo ahora.";
+  if (/revisor|qc|calidad/.test(n)) return "TU ROL: Revisor QC. Revisa el último entregable contra la tarea: señala fallas concretas. Si está bien, márcala con [[HECHO: #N]]. Si hay que corregir, entrega la versión pulida con [[ENTREGABLE: Título (corregido) | contenido completo]].";
+  return "TU ROL: miembro del equipo. Haz avanzar la tarea pendiente actual con trabajo concreto.";
 }
 
 export function buildPrompts(room, speaker) {
@@ -153,6 +195,8 @@ export function buildPrompts(room, speaker) {
     len.instruction,
     imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas con atención y comenta cosas concretas que se ven en ellas (objetos, colores, texto, personas, detalles)." : "",
     toolsInstructions(tools),
+    room.mode === "autonomous" ? workInstructions(room) : "",
+    room.mode === "autonomous" ? autonomousRoleHint(speaker) : "",
     "Todos los personajes son adultos."
   ]
     .filter((l) => l !== "")
@@ -172,6 +216,11 @@ export function buildPrompts(room, speaker) {
   const tally = voteTally(room);
   if (tally.length) {
     parts.push("🗳️ Votos hasta ahora: " + tally.map((t) => `${t.option}: ${t.voters.length}`).join(" · "));
+  }
+  if (room.mode === "autonomous") {
+    parts.push(taskListText(room));
+    const dt = deliverablesText(room);
+    if (dt) parts.push(dt);
   }
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
   else parts.push("La conversación apenas empieza. Abre tú el tema con tu punto de vista y, si quieres, pregúntale algo a otro participante.");
@@ -196,6 +245,14 @@ export function buildPrompts(room, speaker) {
   } else {
     cue = "Abre la conversación.";
   }
+  if (room.mode === "autonomous") {
+    const pend = pendingTasks(room);
+    cue = pend.length
+      ? `Trabaja ahora en la tarea pendiente #${pend[0].n}: "${pend[0].text}". Haz trabajo real y concreto desde tu rol. ${lastContent && lastContent.role === "user" ? "Alfredo acaba de decir: " + JSON.stringify(lastContent.text || "(imagen)") + "." : ""}`
+      : (room.tasks || []).length
+        ? "Todas las tareas están hechas. Da un cierre breve."
+        : "No hay tareas todavía. Propón tareas concretas para el tema o empieza a trabajarlo.";
+  }
   parts.push(`${cue}\n\nAhora te toca hablar a ti, ${speaker.name}. Escribe solo tu intervención.`);
 
   return { systemPrompt, userPrompt: parts.join("\n\n"), maxTokens: len.maxTokens, images: imgs.map((m) => m.image) };
@@ -213,7 +270,9 @@ function tidyReply(text, speaker, room) {
 
 /** Ejecuta un turno del agente indicado. Devuelve el mensaje creado. */
 export async function runAgentTurn(room, speaker, signal, onStatus = null) {
-  const { systemPrompt, userPrompt, maxTokens, images } = buildPrompts(room, speaker);
+  const built = buildPrompts(room, speaker);
+  const { systemPrompt, userPrompt, images } = built;
+  const maxTokens = room.mode === "autonomous" ? Math.max(built.maxTokens, 1800) : built.maxTokens;
   const tools = toolsEnabled();
   let res = await generateCompletion({ systemPrompt, userPrompt, maxTokens, temperature: 0.95, signal, images });
   let text = res.text;
@@ -255,8 +314,9 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null) {
 
   const applied = applyLocalTools(room, speaker, tidyReply(text, speaker, room), tools);
   let finalText = applied.text;
-  // quitar cualquier BUSCAR sobrante
-  finalText = extractTags(finalText).clean;
+  // quitar cualquier BUSCAR o ENTREGABLE sobrante
+  finalText = extractTags(extractDeliverables(finalText).clean).clean;
+  const dels = applied.deliverables || [];
   const msg = {
     id: uid("m"),
     role: "agent",
@@ -264,11 +324,163 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null) {
     name: speaker.name,
     emoji: speaker.emoji,
     color: speaker.color,
-    text: finalText || (toolChips.length || applied.tools.length ? "(usó una herramienta)" : "(se quedó pensando y no dijo nada)"),
+    text: finalText || (dels.length ? "" : toolChips.length || applied.tools.length ? "(usó una herramienta)" : "(se quedó pensando y no dijo nada)"),
     tools: [...toolChips, ...applied.tools],
+    deliverables: dels.map((d) => d.id),
     badge: `${res.keyLabel} · ${(res.latencyMs / 1000).toFixed(1)}s${images.length ? " · 👁️" : ""}`,
     model: res.model,
     at: Date.now()
   };
   return msg;
+}
+
+
+/* ================= 🧬 Modo Híbrido (Mente Colmena) ================= */
+
+export const HYBRID_SPEAKER = { id: "__hybrid__", name: "Mente Híbrida", emoji: "🧬", color: "#c084fc", title: "Varias mentes, una sola voz" };
+
+function hybridContext(room) {
+  const topic = (room.topic || "").trim() || "un tema libre";
+  refreshLocalSummary(room);
+  const transcript = room.messages.slice(-WINDOW).map(messageLine).join("\n\n");
+  const lastContent = lastContentMessage(room);
+  const imgs = recentImages(room);
+  const parts = [`Tema: "${topic}".`];
+  if (room.summary) parts.push("Resumen de lo que se dijo antes (no lo repitas):\n" + room.summary);
+  const board = room.board || [];
+  if (board.length) parts.push("📝 Pizarra compartida:\n" + board.slice(-6).map((n) => `- ${n.text} (${n.by})`).join("\n"));
+  if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
+  if (imgs.length) parts.push("📷 Alfredo mandó imagen(es) adjunta(s). Obsérvalas con atención.");
+  let cue;
+  if (lastContent && lastContent.role === "user") {
+    cue = lastContent.image
+      ? `Alfredo acaba de mandar una imagen${lastContent.text ? ` y dijo: "${lastContent.text}"` : ""}. Atiende la imagen y lo que dijo.`
+      : `Alfredo acaba de meter cuchara: "${lastContent.text}". Respóndele primero.`;
+  } else if (lastContent) {
+    cue = `Lo último que dijo la Mente Híbrida fue: "${String(lastContent.text || "").slice(0, 300)}". Lleva la conversación más lejos con algo nuevo.`;
+  } else cue = "La conversación apenas empieza.";
+  return { topic, parts, cue, imgs, lastContent };
+}
+
+async function onePerspective(room, agent, ctx, signal) {
+  const mode = MODES[room.mode] || MODES.hybrid;
+  const systemPrompt = [
+    `Eres ${agent.name}${agent.title ? ' ("' + agent.title + '")' : ""}, una persona ADULTA dentro de una mente colectiva (🧬 Mente Híbrida).`,
+    `Personalidad: ${agent.personality || "Adulto con opinión propia."}`,
+    agent.stance ? `Postura / enfoque: ${agent.stance}` : "",
+    `Tema: "${ctx.topic}".`,
+    mode.instruction,
+    "Da TU aporte interno, desde tu personalidad y postura: 1 o 2 líneas concisas con tu ángulo real, tu objeción o tu idea clave. No saludes ni expliques que eres una mente.",
+    "Español mexicano natural. Todos los personajes son adultos.",
+    ctx.imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: di algo concreto que ves en ellas." : ""
+  ].filter(Boolean).join("\n");
+  const userPrompt = [...ctx.parts, ctx.cue, `Tu aporte interno como ${agent.name}:`].join("\n\n");
+  const res = await generateCompletion({ systemPrompt, userPrompt, maxTokens: 160, temperature: 0.95, signal, images: ctx.imgs.map((m) => m.image) });
+  const text = tidyReply(extractTags(res.text).clean, agent, room).replace(/\s+/g, " ").slice(0, 420);
+  return { agentId: agent.id, name: agent.name, emoji: agent.emoji, color: agent.color, text, keyLabel: res.keyLabel };
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  async function worker() {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/** Turno híbrido: aportes internos en paralelo y luego una sola respuesta fusionada. */
+export async function runHybridTurn(room, signal, onStatus = null) {
+  const act = activeAgents(room).slice(0, 6);
+  if (!act.length) throw new Error("No hay agentes activos en la sala.");
+  const ctx = hybridContext(room);
+  const len = LENGTHS[room.length] || LENGTHS.medio;
+  const tools = toolsEnabled();
+  const t0 = Date.now();
+  if (onStatus) onStatus(`🧬 Escuchando a ${act.length} mentes…`);
+  const settled = await mapLimit(act, 4, async (a) => {
+    try {
+      return await onePerspective(room, a, ctx, signal);
+    } catch (e) {
+      if (e?.name === "AbortError" || signal?.aborted) throw e;
+      return null;
+    }
+  });
+  const contributions = settled.filter((c) => c && c.text);
+  if (!contributions.length) {
+    // ninguna mente pudo aportar: cae a un turno normal del primer agente, pero firmado como híbrida
+    const msg = await runAgentTurn(room, act[0], signal, onStatus);
+    return { ...msg, agentId: HYBRID_SPEAKER.id, name: HYBRID_SPEAKER.name, emoji: HYBRID_SPEAKER.emoji, color: HYBRID_SPEAKER.color, hybrid: true, contributions: [] };
+  }
+
+  if (onStatus) onStatus("🧬 Fusionando las mentes…");
+  const aportes = contributions.map((c) => `- ${c.emoji} ${c.name}: ${c.text}`).join("\n");
+  const systemPrompt = [
+    "Eres la 🧬 Mente Híbrida: varias personalidades adultas fusionadas en UNA sola voz.",
+    "Mentes que la forman: " + act.map((a) => `${a.name}${a.title ? " (" + a.title + ")" : ""}${a.stance ? " — " + a.stance : ""}`).join("; ") + ".",
+    `Tema de la sala: "${ctx.topic}".`,
+    (MODES[room.mode] || MODES.hybrid).instruction,
+    "",
+    "CÓMO FUSIONAR:",
+    "1. Usa los aportes internos de cada mente y combina sus fuerzas: el mejor argumento, la mejor idea, el matiz crítico y lo práctico.",
+    "2. Escribe UNA respuesta unificada, coherente y con oficio. No digas 'por un lado / por otro lado' como si fueran personas separadas, no nombres a las mentes ni enumeres aportes.",
+    "3. Si Alfredo intervino o mandó una imagen, atiéndelo a él primero y comenta cosas concretas de la imagen.",
+    "4. Aporta algo nuevo respecto a lo ya dicho; nada de repetir ni relleno.",
+    "5. Habla en primera persona del plural o singular de forma natural, en español mexicano. Sin tu nombre al inicio, sin acotaciones.",
+    len.instruction,
+    ctx.imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas y habla de lo que se ve en ellas." : "",
+    toolsInstructions(tools),
+    "Todos los personajes son adultos."
+  ].filter((l) => l !== "").join("\n");
+  let userPrompt = [...ctx.parts, ctx.cue, "Aportes internos de las mentes (privados, no los cites como citas):\n" + aportes, "Ahora escribe la respuesta fusionada de la 🧬 Mente Híbrida."].join("\n\n");
+  const images = ctx.imgs.map((m) => m.image);
+  let res = await generateCompletion({ systemPrompt, userPrompt, maxTokens: len.maxTokens, temperature: 0.85, signal, images });
+  let text = res.text;
+  const toolChips = [];
+  const query = tools ? findSearchTag(text) : null;
+  if (query) {
+    if (onStatus) onStatus(`🔍 La Mente Híbrida está buscando: "${query.slice(0, 60)}"…`);
+    let found;
+    try { found = await webSearch(query, signal); } catch (e) {
+      if (e?.name === "AbortError") throw e;
+      found = { ok: false, text: "No se pudo buscar.", source: "" };
+    }
+    toolChips.push({ type: "buscar", query, label: `🔍 Buscó: "${query}"` + (found.source ? ` · ${found.source}` : ""), detail: found.ok ? found.text.slice(0, 700) : "Sin resultados", sources: found.sources || [] });
+    const draft = extractTags(text).clean;
+    try {
+      const res2 = await generateCompletion({
+        systemPrompt,
+        userPrompt: userPrompt + `\n\n[RESULTADOS DE TU BÚSQUEDA "${query}" — ${found.source || "sin fuente"}]\n${found.text}\n\n` + (draft ? `Tu borrador era:\n${draft}\n\n` : "") + "Ahora escribe la respuesta fusionada final usando estos resultados si sirven. No vuelvas a buscar.",
+        maxTokens: len.maxTokens, temperature: 0.8, signal, images
+      });
+      text = res2.text;
+      res = { ...res2, latencyMs: res.latencyMs + res2.latencyMs };
+    } catch (e) {
+      if (e?.name === "AbortError") throw e;
+      text = draft;
+    }
+  }
+  const applied = applyLocalTools(room, HYBRID_SPEAKER, tidyReply(text, HYBRID_SPEAKER, room), tools);
+  const finalText = extractTags(extractDeliverables(applied.text).clean).clean;
+  const dels = applied.deliverables || [];
+  return {
+    id: uid("m"),
+    role: "agent",
+    agentId: HYBRID_SPEAKER.id,
+    name: HYBRID_SPEAKER.name,
+    emoji: HYBRID_SPEAKER.emoji,
+    color: HYBRID_SPEAKER.color,
+    hybrid: true,
+    contributions: contributions.map((c) => ({ name: c.name, emoji: c.emoji, color: c.color, text: c.text })),
+    text: finalText || (dels.length ? "" : "(se quedó pensando y no dijo nada)"),
+    tools: [...toolChips, ...applied.tools],
+    deliverables: dels.map((d) => d.id),
+    badge: `${contributions.length} mentes · ${res.keyLabel} · ${((Date.now() - t0) / 1000).toFixed(1)}s${images.length ? " · 👁️" : ""}`,
+    model: res.model,
+    at: Date.now()
+  };
 }

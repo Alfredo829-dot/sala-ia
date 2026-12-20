@@ -320,3 +320,22 @@ body.kb-open .dock { padding-bottom: 8px; }
 @media (max-width: 340px) {
   .dbtn { font-size: 12.5px; }
 }
+
+/* v3.1: tareas, entregables y aportes híbridos */
+.task-add { display: flex; gap: 6px; margin-top: 8px; align-items: stretch; }
+.task-add textarea { flex: 1; min-width: 0; resize: none; }
+.task-add .btn { flex: 0 0 auto; }
+.task-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.task-item { display: flex; align-items: flex-start; gap: 8px; background: var(--surface2); border: 1px solid var(--line); border-radius: 12px; padding: 7px 8px; }
+.task-item.done .task-text { text-decoration: line-through; color: var(--muted); }
+.task-check, .task-del { flex: 0 0 auto; background: transparent; border: 0; font-size: 17px; padding: 0 2px; line-height: 1.4; }
+.task-del { color: var(--muted); font-size: 15px; }
+.task-text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; }
+.deliv-card { margin-top: 8px; background: var(--surface2); border: 1px solid color-mix(in srgb, var(--c, #c084fc) 45%, var(--line)); border-left: 3px solid var(--c, #c084fc); border-radius: 12px; padding: 8px 10px; max-width: 100%; }
+.card .deliv-card { margin-top: 6px; margin-bottom: 6px; }
+.deliv-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14.5px; }
+.deliv-body { margin-top: 4px; }
+.deliv-body summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.deliv-pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: inherit; font-size: 14.5px; line-height: 1.5; margin: 6px 0 2px; max-width: 100%; }
+.deliv-actions { margin-top: 6px; gap: 6px; }
+.aporte { border-left: 3px solid var(--c, #c084fc); padding: 2px 0 2px 8px; margin: 6px 0; }
