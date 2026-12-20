@@ -24,8 +24,14 @@ export const GROQ_VISION_MODELS = ["qwen/qwen3.8-27b"];
 
 export const OPENROUTER_DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 
+const CURSOR_STORAGE = "sala_ia_api_cursor_v1";
+let globalCursor = Number(localStorage.getItem(CURSOR_STORAGE) || "0") || 0;
 let groqCursor = 0;
 let geminiCursor = 0;
+function advanceGlobalCursor(nextVal) {
+  globalCursor = nextVal;
+  try { localStorage.setItem(CURSOR_STORAGE, String(globalCursor)); } catch {}
+}
 const keyCooldownUntil = new Map();
 const geminiNoThinking = new Set(); // modelos que rechazaron thinkingConfig
 
@@ -311,80 +317,95 @@ export async function generateCompletion({
     throw e;
   }
   const prefs = loadApiPrefs();
-  const order = buildProviderOrder(preferredProvider || prefs.preferredProvider);
+  const effectivePref = preferredProvider || prefs.preferredProvider || "auto";
   const errors = [];
   let earliestCooldown = Infinity;
+
+  // Arma la cola de TODAS las llaves configuradas:
+  // - En "auto": intercala Groq, Gemini y OpenRouter en un solo pool y rota 1 a 1 en cada turno.
+  // - Con proveedor preferido: pone primero todas las llaves de ese proveedor (rotando entre ellas) y luego el resto.
+  const groqSlots = keys.groqKeys.map((key, idx) => ({ prov: "groq", idx, key, keyId: "groq_" + idx, keyLabel: `Groq #${idx + 1}` }));
+  const geminiSlots = keys.geminiKeys.map((key, idx) => ({ prov: "gemini", idx, key, keyId: "gemini_" + idx, keyLabel: `Gemini #${idx + 1}` }));
+  const orSlots = keys.openRouterKey ? [{ prov: "openrouter", idx: 0, key: keys.openRouterKey, keyId: "openrouter", keyLabel: "OpenRouter" }] : [];
+
+  let pool = [];
+  if (effectivePref === "auto") {
+    const maxLen = Math.max(groqSlots.length, geminiSlots.length, orSlots.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < groqSlots.length) pool.push(groqSlots[i]);
+      if (i < geminiSlots.length) pool.push(geminiSlots[i]);
+      if (i < orSlots.length) pool.push(orSlots[i]);
+    }
+    const start = pool.length ? (globalCursor % pool.length) : 0;
+    pool = pool.slice(start).concat(pool.slice(0, start)).map((s, pos) => ({ ...s, nextCursor: (start + pos + 1) % pool.length }));
+    advanceGlobalCursor((start + 1) % Math.max(1, pool.length));
+  } else {
+    const order = buildProviderOrder(effectivePref);
+    for (const prov of order) {
+      if (prov === "groq" && groqSlots.length) {
+        const s = groqCursor % groqSlots.length;
+        groqCursor = (s + 1) % groqSlots.length;
+        pool.push(...groqSlots.slice(s), ...groqSlots.slice(0, s));
+      } else if (prov === "gemini" && geminiSlots.length) {
+        const s = geminiCursor % geminiSlots.length;
+        geminiCursor = (s + 1) % geminiSlots.length;
+        pool.push(...geminiSlots.slice(s), ...geminiSlots.slice(0, s));
+      } else if (prov === "openrouter" && orSlots.length) {
+        pool.push(...orSlots);
+      }
+    }
+  }
 
   // Dos pasadas: la segunda ignora cooldowns por si todas las llaves están descansando
   for (let pass = 0; pass < 2; pass++) {
     const ignoreCooldown = pass === 1;
-    for (const prov of order) {
+    for (const slot of pool) {
       if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
-
-      if (prov === "groq" && keys.groqKeys.length) {
-        const n = keys.groqKeys.length;
-        const start = groqCursor % n;
-        groqCursor = (groqCursor + 1) % n;
-        for (let off = 0; off < n; off++) {
-          const idx = (start + off) % n;
-          const keyId = "groq_" + idx;
-          const keyLabel = `Groq #${idx + 1}`;
-          if (!ignoreCooldown && isCoolingDown(keyId)) {
-            earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(keyId));
-            continue;
-          }
-          const groqModels = hasImages ? GROQ_VISION_MODELS : GROQ_DEFAULT_MODELS;
-          for (const model of groqModels) {
-            try {
-              return await callGroq(keys.groqKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
-            } catch (err) {
-              if (isCancel(err, signal)) throw err;
-              if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
-              if (isModelError(err)) continue;
-              if (shouldCooldown(err)) setCooldown(keyId, 60_000);
-              break;
-            }
-          }
-        }
+      if (!ignoreCooldown && isCoolingDown(slot.keyId)) {
+        earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(slot.keyId));
+        continue;
       }
 
-      if (prov === "gemini" && keys.geminiKeys.length) {
-        const n = keys.geminiKeys.length;
-        const start = geminiCursor % n;
-        geminiCursor = (geminiCursor + 1) % n;
-        for (let off = 0; off < n; off++) {
-          const idx = (start + off) % n;
-          const keyId = "gemini_" + idx;
-          const keyLabel = `Gemini #${idx + 1}`;
-          if (!ignoreCooldown && isCoolingDown(keyId)) {
-            earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get(keyId));
-            continue;
-          }
-          for (const model of GEMINI_DEFAULT_MODELS) {
-            try {
-              return await callGemini(keys.geminiKeys[idx], keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
-            } catch (err) {
-              if (isCancel(err, signal)) throw err;
-              if (pass === 0) errors.push(`${keyLabel} (${model}): ${err.message}`);
-              if (isModelError(err)) continue;
-              if (shouldCooldown(err)) setCooldown(keyId, 60_000);
-              break;
-            }
+      if (slot.prov === "groq") {
+        const groqModels = hasImages ? GROQ_VISION_MODELS : GROQ_DEFAULT_MODELS;
+        for (const model of groqModels) {
+          try {
+            const res = await callGroq(slot.key, slot.keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+            if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
+            else groqCursor = (slot.idx + 1) % groqSlots.length;
+            return res;
+          } catch (err) {
+            if (isCancel(err, signal)) throw err;
+            if (pass === 0) errors.push(`${slot.keyLabel} (${model}): ${err.message}`);
+            if (isModelError(err)) continue;
+            if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
+            break;
           }
         }
-      }
-
-      if (prov === "openrouter" && keys.openRouterKey) {
-        if (!ignoreCooldown && isCoolingDown("openrouter")) {
-          earliestCooldown = Math.min(earliestCooldown, keyCooldownUntil.get("openrouter"));
-          continue;
+      } else if (slot.prov === "gemini") {
+        for (const model of GEMINI_DEFAULT_MODELS) {
+          try {
+            const res = await callGemini(slot.key, slot.keyLabel, model, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+            if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
+            else geminiCursor = (slot.idx + 1) % geminiSlots.length;
+            return res;
+          } catch (err) {
+            if (isCancel(err, signal)) throw err;
+            if (pass === 0) errors.push(`${slot.keyLabel} (${model}): ${err.message}`);
+            if (isModelError(err)) continue;
+            if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
+            break;
+          }
         }
+      } else if (slot.prov === "openrouter") {
         try {
-          return await callOpenRouter(keys.openRouterKey, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+          const res = await callOpenRouter(slot.key, prefs.openRouterModel, systemPrompt, userPrompt, maxTokens, temperature, signal, imgs);
+          if (typeof slot.nextCursor === "number") advanceGlobalCursor(slot.nextCursor);
+          return res;
         } catch (err) {
           if (isCancel(err, signal)) throw err;
           if (pass === 0) errors.push(`OpenRouter: ${err.message}`);
-          if (shouldCooldown(err)) setCooldown("openrouter", 60_000);
+          if (shouldCooldown(err)) setCooldown(slot.keyId, 60_000);
         }
       }
     }
