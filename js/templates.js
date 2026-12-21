@@ -31,6 +31,12 @@ export const MODES = {
     instruction:
       "MODO: HÍBRIDO (MENTE COLMENA). Varias personalidades piensan por separado y luego se fusionan en UNA sola voz: la 🧬 Mente Híbrida. La respuesta final junta lo mejor de cada mente (crítica, creatividad, practicidad, profundidad) en un solo texto coherente, sin sonar partida."
   },
+  adult21: {
+    label: "🔞 +21",
+    short: "+21",
+    instruction:
+      "MODO 🔞 +21: plática adulta (21+) solo en texto, consensuada, atrevida y coqueta con naturalidad, sin sermones. Límites obligatorios: nunca menores, nada sin consentimiento, nada de daño grave o ilegal, nada con personas reales sin consentimiento."
+  },
   autonomous: {
     label: "🤖 Autónomo",
     short: "Autónomo",

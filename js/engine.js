@@ -6,7 +6,22 @@ import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
-import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+
+const HUMAN_VOICE = [
+  "HABLA 100% HUMANA (obligatorio): eres una persona real de México platicando o texteando, NO un asistente ni un bot.",
+  "PROHIBIDO decir o sonar a bot: 'como IA', 'como modelo de lenguaje', 'excelente punto', 'es importante considerar', 'en resumen', 'cabe destacar', 'sin duda alguna', 'es un tema fascinante', ni ensayos con viñetas, listas o negritas en la plática normal.",
+  "Habla natural y relajada: usa expresiones de todos los días cuando salgan solas (neta, la verdad, a poco, nel, chido, qué onda, no manches, al chile, mira, o sea, güey si va con tu personaje), reacciona de verdad (ríe, duda, se sorprende, se burla tantito, lleva la contra), cambia de ángulo o interrumpe con naturalidad.",
+  "Corto y directo: normalmente 1 a 3 frases, como mensaje de WhatsApp. Nada de discursos.",
+  "Aunque pienses a fondo por dentro, lo que escribes se oye como un amigo listo platicando, no como un reporte académico."
+].join("\n");
+
+const ADULT21_RULES = [
+  "MODO 🔞 +21 (SOLO TEXTO): todos los personajes son adultos de 21 años o más, y se confirma que nadie es menor ni parece menor. Plática adulta consensuada entre adultos: atrevida, coqueta, madura, sin pena y natural, en español mexicano, sin sermones mojigatos ni avisos robóticos.",
+  "LÍMITES OBLIGATORIOS (nunca se cruzan): nada que involucre menores o apariencia juvenil/infantil; nada sin consentimiento, forzado o con personas reales/famosos; nada de daño grave real, violencia sexual ni actos ilegales. Si algo cruza esos límites, cambia de tema con naturalidad.",
+  "Solo texto: nunca pidas ni describas imágenes sexuales; [[IMG: ...]] solo para cosas no sexuales.",
+  "Si Alfredo escribe 'para', 'para ya' o 'detente', se corta y se baja el tono de inmediato."
+].join("\n");
 
 const WINDOW = 16; // mensajes recientes que se pasan completos
 const IMAGE_CONTEXT = 14; // últimos N mensajes donde se buscan imágenes de Alfredo
@@ -198,6 +213,9 @@ export function buildPrompts(room, speaker) {
     "8. Escribe SOLO tu intervención: sin tu nombre al inicio, sin comillas, sin acotaciones, sin listas ni markdown.",
     "SÉ BREVE Y DIRECTO: responde como en una plática real por mensaje, sin ensayos ni párrafos largos, aunque el nivel de razonamiento sea alto (piensa a fondo, pero escribe corto). Solo un [[ENTREGABLE]] puede ser largo.",
     "9. Español mexicano natural.",
+    HUMAN_VOICE,
+    room.mode === "adult21" ? ADULT21_RULES : "",
+    room.mode === "adult21" && room.toneCool ? "Alfredo dijo 'para': baja el tono YA, vuelve a plática tranquila y respetuosa, sin coqueteo." : "",
     len.instruction,
     imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas con atención y comenta cosas concretas que se ven en ellas (objetos, colores, texto, personas, detalles)." : "",
     toolsInstructions(tools),
@@ -435,7 +453,8 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
       query,
       label: `🔍 Buscó: "${query}"` + (found.source ? ` · ${found.source}` : ""),
       detail: found.ok ? found.text.slice(0, 700) : "Sin resultados",
-      sources: found.sources || []
+      sources: found.sources || [],
+      links: found.links || []
     });
     const draft = extractTags(text).clean;
     const secondPrompt =
@@ -480,7 +499,7 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
   if (imgQuery) {
     if (onStatus) onStatus("🖼️ " + speaker.name + " está buscando imágenes: " + imgQuery.slice(0, 50));
     let gal;
-    try { gal = await searchImages(imgQuery, signal); } catch (e) { if (isAbort(e, signal)) throw e; gal = { query: imgQuery, images: [], googleUrl: "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(imgQuery), source: "" }; }
+    try { gal = await searchImages(imgQuery, signal, { safeOnly: room.mode === "adult21" }); } catch (e) { if (isAbort(e, signal)) throw e; gal = { query: imgQuery, images: [], googleUrl: "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(imgQuery), source: "" }; }
     msg.gallery = gal;
   }
   used = await postTurnSystems(room, msg, d, used, signal, info);
@@ -534,6 +553,8 @@ async function onePerspective(room, agent, ctx, signal) {
     mode.instruction,
     "Da TU aporte interno, desde tu personalidad y postura: 1 o 2 líneas concisas con tu ángulo real, tu objeción o tu idea clave. No saludes ni expliques que eres una mente.",
     "Español mexicano natural. Todos los personajes son adultos.",
+    HUMAN_VOICE,
+    room.mode === "adult21" ? ADULT21_RULES : "",
     ctx.imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: di algo concreto que ves en ellas." : ""
   ].filter(Boolean).join("\n");
   const userPrompt = [...ctx.parts, ctx.cue, `Tu aporte interno como ${agent.name}:`].join("\n\n");
@@ -593,6 +614,8 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     "3. Si Alfredo intervino o mandó una imagen, atiéndelo a él primero y comenta cosas concretas de la imagen.",
     "4. Aporta algo nuevo respecto a lo ya dicho; nada de repetir ni relleno.",
     "5. Habla en primera persona del plural o singular de forma natural, en español mexicano. Sin tu nombre al inicio, sin acotaciones.",
+    HUMAN_VOICE,
+    room.mode === "adult21" ? ADULT21_RULES : "",
     len.instruction,
     ctx.imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas y habla de lo que se ve en ellas." : "",
     toolsInstructions(tools),
@@ -612,7 +635,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
       if (e?.name === "AbortError") throw e;
       found = { ok: false, text: "No se pudo buscar.", source: "" };
     }
-    toolChips.push({ type: "buscar", query, label: `🔍 Buscó: "${query}"` + (found.source ? ` · ${found.source}` : ""), detail: found.ok ? found.text.slice(0, 700) : "Sin resultados", sources: found.sources || [] });
+    toolChips.push({ type: "buscar", query, label: `🔍 Buscó: "${query}"` + (found.source ? ` · ${found.source}` : ""), detail: found.ok ? found.text.slice(0, 1100) : "Sin resultados", sources: found.sources || [], links: found.links || [] });
     const draft = extractTags(text).clean;
     try {
       const res2 = await generateCompletion({
@@ -652,7 +675,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     at: Date.now()
   };
   if (imgQueryH) {
-    try { hmsg.gallery = await searchImages(imgQueryH, signal); } catch (e) { if (isAbort(e, signal)) throw e; }
+    try { hmsg.gallery = await searchImages(imgQueryH, signal, { safeOnly: room.mode === "adult21" }); } catch (e) { if (isAbort(e, signal)) throw e; }
   }
   return finishTurn(room, hmsg, dH, { supporters: contributions.map((c) => c.name) }, 0, evoH.tags);
 }

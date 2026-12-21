@@ -119,7 +119,9 @@ function toolsHtml(m) {
     if (t.type === "buscar") {
       const src = (t.sources || []).filter((s) => /^https?:/.test(s)).slice(0, 3)
         .map((s) => `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(s.replace(/^https?:\/\//, "").slice(0, 60))}</a>`).join("<br>");
-      return `<details class="tool-chip"><summary>${esc(t.label)}</summary><div class="tool-detail">${esc(t.detail || "")}${src ? `<div class="tool-sources">${src}</div>` : ""}</div></details>`;
+      const links = (t.links && t.links.length ? t.links : defaultSearchLinks(t.query)).filter((l) => /^https:\/\//.test(l.url || ""));
+      const linkHtml = `<div class="search-links">${links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join("")}</div>`;
+      return `<details class="tool-chip"><summary>${esc(t.label)}</summary><div class="tool-detail">${esc(t.detail || "")}${src ? `<div class="tool-sources">${src}</div>` : ""}</div></details>${linkHtml}`;
     }
     if (t.type === "nota") {
       return `<details class="tool-chip"><summary>${esc(t.label)}</summary><div class="tool-detail">${esc(t.detail || "")}</div></details>`;
@@ -649,6 +651,16 @@ function doIntervene() {
     else toast("🤖 Tarea guardada. Toca ▶ Iniciar para que el equipo la trabaje.");
     return;
   }
+  if (r.mode === "adult21" && isStopWord(text)) {
+    ta.value = "";
+    ta.style.height = "auto";
+    r.toneCool = true;
+    stopLoop("🛑 Alfredo dijo «para»: se detuvo y se bajó el tono.");
+    persist();
+    toast("🛑 Detenido. Se bajó el tono.", "ok");
+    return;
+  }
+  if (r.toneCool && text) r.toneCool = false;
   const msg = { id: uid("m"), role: "user", name: "Alfredo", text, at: Date.now() };
   if (pendingImage) msg.image = pendingImage;
   r.messages.push(msg);
@@ -857,6 +869,20 @@ async function onAvatarPicked(e) {
   }
 }
 document.addEventListener("change", (e) => { if (e.target && e.target.id === "avatar-input") onAvatarPicked(e); });
+
+
+function defaultSearchLinks(q) {
+  const e = encodeURIComponent(q || "");
+  return [
+    { label: "🔍 Google", url: "https://www.google.com/search?q=" + e },
+    { label: "🦆 DuckDuckGo", url: "https://duckduckgo.com/?q=" + e },
+    { label: "📰 Noticias", url: "https://news.google.com/search?q=" + e }
+  ];
+}
+function isStopWord(text) {
+  const t = String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[¡!¿?.,…]/g, "").trim();
+  return t === "para" || t === "para ya" || t === "detente" || t === "detente ya" || t === "alto";
+}
 
 /* ---------------- Panel lateral ---------------- */
 function openSheet(kind, tab = null) {

@@ -294,6 +294,7 @@ function linkConcepts(text, roomId) {
 
 export function evolutionPrompt(room, level, extra = "") {
   const lines = ["", LEVEL_INSTRUCTIONS[level] || LEVEL_INSTRUCTIONS[3]];
+  lines.push("VOZ HUMANA: aunque el nivel sea alto, piensa a fondo por dentro pero escribe como una persona mexicana platicando: natural, breve, sin frases de bot ('como IA', 'excelente punto', 'en resumen', 'cabe destacar') ni listas.");
   if (level >= 2) lines.push("RESPUESTA VISIBLE CORTA: aunque razones a fondo, escribe tu intervención breve y directa (respeta el LARGO indicado), sin ensayos ni listas largas salvo dentro de un [[ENTREGABLE]].");
   if (extra) lines.push(extra);
   const applied = state.applied || [];

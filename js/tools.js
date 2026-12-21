@@ -235,45 +235,86 @@ async function wikiSearch(query, lang, signal) {
 
 const searchCache = new Map();
 
+async function ddgInstant(q, signal) {
+  const d = await fetchJsonT("https://api.duckduckgo.com/?format=json&no_html=1&skip_disambig=1&kl=mx-es&q=" + encodeURIComponent(q), signal);
+  const out = [];
+  const abs = d.AbstractText || d.Abstract;
+  if (abs) out.push({ text: String(abs).slice(0, 500), url: d.AbstractURL || "" });
+  if (d.Answer && typeof d.Answer === "string") out.push({ text: String(d.Answer).slice(0, 300), url: "" });
+  const rel = [];
+  for (const t of d.RelatedTopics || []) {
+    if (t.Text) rel.push(t);
+    else if (Array.isArray(t.Topics)) rel.push(...t.Topics.filter((x) => x.Text));
+  }
+  for (const t of rel.slice(0, 3)) out.push({ text: String(t.Text).slice(0, 240), url: t.FirstURL || "" });
+  return out.slice(0, 4);
+}
+
+async function hnSearch(q, signal) {
+  const d = await fetchJsonT("https://hn.algolia.com/api/v1/search?hitsPerPage=3&query=" + encodeURIComponent(q), signal);
+  return (d.hits || []).filter((h) => h.title).slice(0, 3).map((h) => ({
+    text: h.title + (h.points != null ? " (" + h.points + " puntos, " + (h.num_comments || 0) + " comentarios)" : ""),
+    url: h.url || ("https://news.ycombinator.com/item?id=" + h.objectID)
+  }));
+}
+
+function searchLinks(q) {
+  const e = encodeURIComponent(q);
+  return [
+    { label: "🔍 Google", url: "https://www.google.com/search?q=" + e },
+    { label: "🦆 DuckDuckGo", url: "https://duckduckgo.com/?q=" + e },
+    { label: "📰 Noticias", url: "https://news.google.com/search?q=" + e }
+  ];
+}
+
+/** Búsqueda abierta multi-fuente: IA (Groq/Gemini) si está disponible + DuckDuckGo + Wikipedia ES/EN + Hacker News. */
 export async function webSearch(query, signal = null) {
   const q = String(query || "").trim().slice(0, 200);
-  if (!q) return { ok: false, text: "Consulta vacía", source: "" };
+  const links = searchLinks(q);
+  if (!q) return { ok: false, text: "Consulta vacía", source: "", sources: [], links };
   if (searchCache.has(q.toLowerCase())) return searchCache.get(q.toLowerCase());
-  let result = null;
-  try {
-    const ai = await aiWebSearch(q, signal);
-    if (ai && ai.text) {
-      result = { ok: true, text: ai.text.slice(0, 1600), source: ai.source, sources: ai.sources || [] };
+  const parts = [];
+  const used = [];
+  const sources = [];
+  const safe = async (fn) => {
+    try { return await fn(); } catch (e) {
+      if (e?.name === "AbortError" || signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+      return null;
     }
-  } catch (e) {
-    if (e?.name === "AbortError") throw e;
+  };
+  const ai = await safe(() => aiWebSearch(q, signal));
+  if (ai && ai.text) {
+    parts.push("[" + (ai.source || "Búsqueda con IA") + "]\n" + ai.text.slice(0, 900));
+    used.push(ai.source || "IA");
+    for (const u of ai.sources || []) if (typeof u === "string") sources.push(u);
   }
-  if (!result) {
-    try {
-      let pages = await wikiSearch(q, "es", signal);
-      let lang = "es";
-      if (!pages.length) {
-        pages = await wikiSearch(q, "en", signal);
-        lang = "en";
-      }
-      const guessed = await guessPages(q, lang, signal);
-      if (guessed.length) {
-        const seen = new Set(guessed.map((g) => g.title));
-        pages = [...guessed, ...pages.filter((pg) => !seen.has(pg.title))];
-      }
-      if (pages.length) {
-        result = {
-          ok: true,
-          text: pages.slice(0, 3).map((p) => `• ${p.title}: ${p.extract}`).join("\n").slice(0, 1800),
-          source: `Wikipedia (${lang})`,
-          sources: pages.slice(0, 3).map((p) => p.url)
-        };
-      }
-    } catch (e) {
-      if (e?.name === "AbortError") throw e;
-    }
+  const [ddg, wikiEs, wikiEn, hn] = await Promise.all([
+    safe(() => ddgInstant(q, signal)),
+    safe(() => wikiSearch(q, "es", signal)),
+    safe(() => wikiSearch(q, "en", signal)),
+    safe(() => hnSearch(q, signal))
+  ]);
+  if (ddg && ddg.length) {
+    parts.push("[DuckDuckGo]\n" + ddg.map((x) => "• " + x.text).join("\n"));
+    used.push("DuckDuckGo");
+    for (const x of ddg) if (/^https?:/.test(x.url)) sources.push(x.url);
   }
-  if (!result) result = { ok: false, text: "No se encontraron resultados.", source: "", sources: [] };
+  let wiki = (wikiEs || []).slice(0, 2).map((p) => ({ ...p, lang: "es" }));
+  if (!wiki.length) wiki = (wikiEn || []).slice(0, 2).map((p) => ({ ...p, lang: "en" }));
+  else if (wikiEn && wikiEn.length && wiki.length < 2) wiki.push({ ...wikiEn[0], lang: "en" });
+  if (wiki.length) {
+    parts.push("[Wikipedia]\n" + wiki.map((p) => "• " + p.title + ": " + String(p.extract || "").slice(0, 380)).join("\n"));
+    used.push("Wikipedia (" + [...new Set(wiki.map((p) => p.lang))].join("/") + ")");
+    for (const p of wiki) sources.push(p.url);
+  }
+  if (hn && hn.length) {
+    parts.push("[Hacker News]\n" + hn.map((x) => "• " + x.text).join("\n"));
+    used.push("Hacker News");
+    for (const x of hn) if (/^https?:/.test(x.url)) sources.push(x.url);
+  }
+  const result = parts.length
+    ? { ok: true, text: parts.join("\n\n").slice(0, 2600), source: used.join(" + "), sources: [...new Set(sources)].slice(0, 6), links }
+    : { ok: false, text: "No se encontraron resultados.", source: "", sources: [], links };
   searchCache.set(q.toLowerCase(), result);
   return result;
 }
@@ -504,7 +545,7 @@ const IMG_OK = /\.(jpe?g|png|webp|gif)$/i;
 
 async function commonsImages(q, signal) {
   const url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch=" +
-    encodeURIComponent(q) + "&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json&origin=*";
+    encodeURIComponent(q) + "&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=640&format=json&origin=*";
   const d = await fetchJsonT(url, signal);
   const pages = Object.values(d?.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
   const out = [];
@@ -513,6 +554,8 @@ async function commonsImages(q, signal) {
     if (!ii) continue;
     const title = String(p.title || "").replace(/^File:/, "");
     if (!IMG_OK.test(title) || /svg|tiff/i.test(ii.mime || "")) continue;
+    const meta = JSON.stringify(ii.extmetadata || {});
+    if (isUnsafeImageQuery(title + " " + meta)) continue;
     const thumb = ii.thumburl || ii.url;
     if (!/^https:/.test(thumb || "")) continue;
     out.push({ url: thumb, full: ii.thumburl && ii.thumbwidth >= 640 ? ii.thumburl : thumb, title: title.replace(/\.[a-z]+$/i, ""), sourceUrl: ii.descriptionurl || ("https://commons.wikimedia.org/wiki/" + encodeURIComponent(p.title)), source: "Wikimedia Commons" });
@@ -532,6 +575,7 @@ async function wikiPageImages(q, signal) {
       for (const p of pages) {
         const th = p.thumbnail && p.thumbnail.source;
         if (!th || !/^https:/.test(th) || /\.svg/i.test(th)) continue;
+        if (isUnsafeImageQuery(p.title)) continue;
         if (out.some((x) => x.url === th)) continue;
         out.push({ url: th, full: (p.original && p.original.source && (p.original.width || 0) <= 1600 ? p.original.source : th), title: p.title, sourceUrl: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(String(p.title).replace(/ /g, "_")), source: "Wikipedia" });
         if (out.length >= 2) return out;
@@ -545,11 +589,12 @@ async function wikiPageImages(q, signal) {
 }
 
 async function openverseImages(q, signal) {
-  const d = await fetchJsonT("https://api.openverse.org/v1/images/?page_size=5&q=" + encodeURIComponent(q), signal);
+  const d = await fetchJsonT("https://api.openverse.org/v1/images/?mature=false&page_size=5&q=" + encodeURIComponent(q), signal);
   const out = [];
   for (const it of d?.results || []) {
     const th = it.thumbnail || it.url;
     if (!th || !/^https:/.test(th)) continue;
+    if (it.mature || isUnsafeImageQuery((it.title || "") + " " + (it.tags || []).map((t) => t.name || "").join(" "))) continue;
     out.push({ url: th, full: th, title: it.title || q, sourceUrl: it.foreign_landing_url || it.url, source: "Openverse" });
     if (out.length >= 2) break;
   }
@@ -557,9 +602,18 @@ async function openverseImages(q, signal) {
 }
 
 /** Busca 1–2 imágenes reales relacionadas. Siempre incluye el link a Google Imágenes. */
-export async function searchImages(query, signal = null) {
+const UNSAFE_IMG_RE = /\b(desnud\w*|nud[ea]s?|nudity|sex[oy]?|sexual\w*|porn\w*|er[oó]tic\w*|xxx|hentai|nsfw|lencer[ií]a|lingerie|topless|bikini|playboy|tetas|nalgas|calcin\w*|encuer\w*|foll\w*|cog(?:er|ida)|culo|pene|vagina|sensual|seduc\w*|hot girl|chicas? hot)\b/i;
+
+export function isUnsafeImageQuery(q) {
+  return UNSAFE_IMG_RE.test(String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || UNSAFE_IMG_RE.test(String(q || ""));
+}
+
+export async function searchImages(query, signal = null, opts = {}) {
   const q = String(query || "").trim().slice(0, 120);
-  const googleUrl = "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q);
+  if (isUnsafeImageQuery(q) || (opts.safeOnly && /\b(mujer|chica|modelo|woman|girl|model)\b.*\b(sexy|sensual|cama|bed)\b/i.test(q))) {
+    return { query: q, images: [], googleUrl: "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q), source: "", blocked: true };
+  }
+  const googleUrl = "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q);
   if (!q) return { query: q, images: [], googleUrl, source: "" };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
   let images = [];
