@@ -6,7 +6,7 @@ import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
-import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 
 const WINDOW = 16; // mensajes recientes que se pasan completos
 const IMAGE_CONTEXT = 14; // últimos N mensajes donde se buscan imágenes de Alfredo
@@ -125,6 +125,7 @@ function toolsInstructions(enabled, autonomous = false) {
     "HERRAMIENTAS (opcionales, úsalas solo cuando de verdad ayuden; máximo una búsqueda por turno):",
     "- Para buscar un dato real, cifra, noticia o hecho: escribe [[BUSCAR: consulta corta]] AL PRINCIPIO de tu respuesta. Recibirás resultados reales y luego das tu intervención.",
     "- Para una cuenta exacta: [[CALC: expresión]] (ej. [[CALC: 1500 * 12]]).",
+    "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno y SOLO cuando ver la imagen de verdad ayude a entender el tema; no la uses en cada turno.",
     "- Para dejar una conclusión o idea clave en la pizarra compartida: [[NOTA: idea breve]].",
     "- Para registrar tu postura en una votación: [[VOTO: opción]] (ej. [[VOTO: emprender]]).",
     "- Si el tema pide elegir entre opciones, si Alfredo pide votar, o si ya hay votos en la pizarra, registra tu postura con [[VOTO: opción]] usando una opción corta.",
@@ -195,6 +196,7 @@ export function buildPrompts(room, speaker) {
     "6. Si Alfredo intervino o mandó una imagen, atiéndelo a él primero.",
     "7. No te alejes del tema principal por mucho tiempo.",
     "8. Escribe SOLO tu intervención: sin tu nombre al inicio, sin comillas, sin acotaciones, sin listas ni markdown.",
+    "SÉ BREVE Y DIRECTO: responde como en una plática real por mensaje, sin ensayos ni párrafos largos, aunque el nivel de razonamiento sea alto (piensa a fondo, pero escribe corto). Solo un [[ENTREGABLE]] puede ser largo.",
     "9. Español mexicano natural.",
     len.instruction,
     imgs.length ? "HAY IMÁGENES ADJUNTAS de Alfredo: míralas con atención y comenta cosas concretas que se ven en ellas (objetos, colores, texto, personas, detalles)." : "",
@@ -453,6 +455,7 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
 
   const evo = extractEvoTags(text);
   text = evo.clean;
+  const imgQuery = tools ? findImgTag(text) : null;
   const applied = applyLocalTools(room, speaker, tidyReply(text, speaker, room), tools);
   let finalText = applied.text;
   // quitar cualquier BUSCAR o ENTREGABLE sobrante
@@ -474,6 +477,12 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
     keyLabel: res.keyLabel,
     at: Date.now()
   };
+  if (imgQuery) {
+    if (onStatus) onStatus("🖼️ " + speaker.name + " está buscando imágenes: " + imgQuery.slice(0, 50));
+    let gal;
+    try { gal = await searchImages(imgQuery, signal); } catch (e) { if (isAbort(e, signal)) throw e; gal = { query: imgQuery, images: [], googleUrl: "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(imgQuery), source: "" }; }
+    msg.gallery = gal;
+  }
   used = await postTurnSystems(room, msg, d, used, signal, info);
   finishTurn(room, msg, d, info, used, evo.tags);
   if (d.budget - used >= 1 && (d.level >= 4 || state_turnMod())) {
@@ -618,6 +627,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
       text = draft;
     }
   }
+  const imgQueryH = tools ? findImgTag(text) : null;
   const applied = applyLocalTools(room, HYBRID_SPEAKER, tidyReply(text, HYBRID_SPEAKER, room), tools);
   const evoH = extractEvoTags(applied.text);
   const finalText = extractTags(extractDeliverables(evoH.clean).clean).clean;
@@ -641,5 +651,8 @@ export async function runHybridTurn(room, signal, onStatus = null) {
     keyLabel: res.keyLabel,
     at: Date.now()
   };
+  if (imgQueryH) {
+    try { hmsg.gallery = await searchImages(imgQueryH, signal); } catch (e) { if (isAbort(e, signal)) throw e; }
+  }
   return finishTurn(room, hmsg, dH, { supporters: contributions.map((c) => c.name) }, 0, evoH.tags);
 }

@@ -15,7 +15,7 @@ export const LEVELS = {
 
 const LEVEL_INSTRUCTIONS = {
   1: "NIVEL COGNITIVO N1 · RESPUESTA DIRECTA: contesta corto, rápido y directo, como en una plática casual.",
-  2: "NIVEL COGNITIVO N2 · ANÁLISIS Y RAZONAMIENTO: razona con orden, explica causas y consecuencias, sin perder naturalidad.",
+  2: "NIVEL COGNITIVO N2 · ANÁLISIS Y RAZONAMIENTO: razona con orden, explica causas y consecuencias, sin perder naturalidad. Escribe corto: piensa a fondo pero responde breve.",
   3: "NIVEL COGNITIVO N3 · COLABORACIÓN DE AGENTES: retoma lo que dijeron tus compañeros, crúzalo con tu punto de vista y construye algo conjunto.",
   4: "NIVEL COGNITIVO N4 · INVESTIGACIÓN Y VERIFICACIÓN: verifica datos antes de afirmarlos; usa [[BUSCAR: ...]] para hechos o cifras y [[CALC: ...]] para cuentas, y señala afirmaciones dudosas.",
   5: "NIVEL COGNITIVO N5 · RESOLUCIÓN EXPERIMENTAL: plantea dos hipótesis o enfoques que compitan, compáralos con criterios concretos y di cuál resiste mejor y por qué.",
@@ -294,6 +294,7 @@ function linkConcepts(text, roomId) {
 
 export function evolutionPrompt(room, level, extra = "") {
   const lines = ["", LEVEL_INSTRUCTIONS[level] || LEVEL_INSTRUCTIONS[3]];
+  if (level >= 2) lines.push("RESPUESTA VISIBLE CORTA: aunque razones a fondo, escribe tu intervención breve y directa (respeta el LARGO indicado), sin ensayos ni listas largas salvo dentro de un [[ENTREGABLE]].");
   if (extra) lines.push(extra);
   const applied = state.applied || [];
   if (applied.length) {

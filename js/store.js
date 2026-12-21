@@ -18,6 +18,7 @@ function makeAgent(a) {
     color: a.color || "#38bdf8",
     stance: a.stance || "",
     personality: a.personality || "",
+    avatar: typeof a.avatar === "string" && a.avatar.startsWith("data:image/") ? a.avatar : "",
     muted: false
   };
 }
@@ -34,7 +35,7 @@ export function createRoomFromPreset(presetId, customName = "") {
     mode: preset.mode || "libre",
     order: "round",
     delay: 3,
-    length: "medio",
+    length: "corto",
     agents: preset.agents.map(makeAgent),
     messages: [],
     summary: "",
@@ -68,6 +69,7 @@ export function loadState() {
     if (!s || !Array.isArray(s.rooms) || s.rooms.length === 0) return defaultState();
     for (const r of s.rooms) {
       r.agents = Array.isArray(r.agents) ? r.agents : [];
+      for (const a of r.agents) if (typeof a.avatar !== "string" || !a.avatar.startsWith("data:image/")) a.avatar = "";
       r.messages = Array.isArray(r.messages) ? r.messages : [];
       r.delay = [2, 3, 4, 7, 12].includes(Number(r.delay)) ? Number(r.delay) : 3;
       r.length = ["corto", "medio", "largo"].includes(r.length) ? r.length : "medio";
@@ -119,6 +121,14 @@ export function saveState(state) {
   // Último recurso: recorta la sala activa por la mitad
   const active = getActiveRoom(state);
   if (active && active.messages.length > 40) active.messages = active.messages.slice(-Math.floor(active.messages.length / 2));
+  if (trySave()) return true;
+  // Si aún no cabe: libera las fotos de perfil (los agentes vuelven a su emoji)
+  for (const r of state.rooms) for (const a of r.agents || []) {
+    if (a.avatar) {
+      a.avatar = "";
+      if (trySave()) return true;
+    }
+  }
   return trySave();
 }
 

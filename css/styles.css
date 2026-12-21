@@ -352,3 +352,20 @@ body.kb-open .dock { padding-bottom: 8px; }
 .evo-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .evo-table th, .evo-table td { padding: 4px 3px; border-bottom: 1px solid var(--line); text-align: left; }
 .evo-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); margin: 2px 2px 0 0; }
+
+/* v4.1: fotos de perfil y galería de imágenes */
+.avatar-img { object-fit: cover; border-radius: 50%; display: inline-block; vertical-align: middle; background: var(--surface); }
+.av-chip { width: 21px; height: 21px; }
+.av-msg { width: 30px; height: 30px; }
+.av-list { width: 26px; height: 26px; }
+.msg-avatar:has(.avatar-img) { font-size: 0; }
+.avatar-edit { display: flex; align-items: center; gap: 12px; }
+.avatar-preview { width: 64px; height: 64px; border-radius: 50%; overflow: hidden; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; font-size: 32px; background: var(--surface); border: 2px solid var(--c, var(--line)); }
+.avatar-preview .avatar-img { width: 100%; height: 100%; }
+.avatar-edit-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.img-gallery { margin-top: 8px; max-width: 100%; }
+.img-strip { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+.gal-item { margin: 0; flex: 1 1 0; min-width: 0; }
+.gal-item img { width: 100%; height: 120px; object-fit: cover; border-radius: 10px; display: block; cursor: zoom-in; background: var(--surface); }
+.gal-item figcaption { font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gal-google { display: inline-block; margin-top: 5px; font-size: 12.5px; color: #9ec5ff; text-decoration: none; }

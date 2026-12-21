@@ -280,7 +280,7 @@ export async function webSearch(query, signal = null) {
 
 /* ---------------- Etiquetas de herramientas en las respuestas ---------------- */
 
-const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO|IMG)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
 
 // [[ENTREGABLE: Título | contenido]] — el contenido puede tener varias líneas; termina en ]] o al final del texto
 const ENTREGABLE_RE = /\[\[?\s*ENTREGABLE\s*:\s*([\s\S]*?)(?:\]\]|$)/gi;
@@ -479,4 +479,106 @@ export function pizarraSummaryText(room) {
   }
   if (!tally.length && !(room.board || []).length && !(room.tasks || []).length && !(room.deliverables || []).length) lines.push("(La pizarra está vacía)");
   return lines.join("\n");
+}
+
+
+/* ---------------- 🖼️ Búsqueda de imágenes relacionadas (v4.1) ---------------- */
+const imgCache = new Map();
+
+async function fetchJsonT(url, signal, ms = 9000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  const onA = () => ctrl.abort();
+  if (signal) signal.addEventListener("abort", onA, { once: true });
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+    if (signal) signal.removeEventListener("abort", onA);
+  }
+}
+
+const IMG_OK = /\.(jpe?g|png|webp|gif)$/i;
+
+async function commonsImages(q, signal) {
+  const url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch=" +
+    encodeURIComponent(q) + "&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json&origin=*";
+  const d = await fetchJsonT(url, signal);
+  const pages = Object.values(d?.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+  const out = [];
+  for (const p of pages) {
+    const ii = p.imageinfo && p.imageinfo[0];
+    if (!ii) continue;
+    const title = String(p.title || "").replace(/^File:/, "");
+    if (!IMG_OK.test(title) || /svg|tiff/i.test(ii.mime || "")) continue;
+    const thumb = ii.thumburl || ii.url;
+    if (!/^https:/.test(thumb || "")) continue;
+    out.push({ url: thumb, full: ii.thumburl && ii.thumbwidth >= 640 ? ii.thumburl : thumb, title: title.replace(/\.[a-z]+$/i, ""), sourceUrl: ii.descriptionurl || ("https://commons.wikimedia.org/wiki/" + encodeURIComponent(p.title)), source: "Wikimedia Commons" });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+async function wikiPageImages(q, signal) {
+  const out = [];
+  for (const lang of ["es", "en"]) {
+    try {
+      const url = "https://" + lang + ".wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=5&gsrsearch=" + encodeURIComponent(q) +
+        "&prop=pageimages&piprop=thumbnail|original&pithumbsize=640&format=json&origin=*";
+      const d = await fetchJsonT(url, signal);
+      const pages = Object.values(d?.query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+      for (const p of pages) {
+        const th = p.thumbnail && p.thumbnail.source;
+        if (!th || !/^https:/.test(th) || /\.svg/i.test(th)) continue;
+        if (out.some((x) => x.url === th)) continue;
+        out.push({ url: th, full: (p.original && p.original.source && (p.original.width || 0) <= 1600 ? p.original.source : th), title: p.title, sourceUrl: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(String(p.title).replace(/ /g, "_")), source: "Wikipedia" });
+        if (out.length >= 2) return out;
+      }
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+    if (out.length) return out;
+  }
+  return out;
+}
+
+async function openverseImages(q, signal) {
+  const d = await fetchJsonT("https://api.openverse.org/v1/images/?page_size=5&q=" + encodeURIComponent(q), signal);
+  const out = [];
+  for (const it of d?.results || []) {
+    const th = it.thumbnail || it.url;
+    if (!th || !/^https:/.test(th)) continue;
+    out.push({ url: th, full: th, title: it.title || q, sourceUrl: it.foreign_landing_url || it.url, source: "Openverse" });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+/** Busca 1–2 imágenes reales relacionadas. Siempre incluye el link a Google Imágenes. */
+export async function searchImages(query, signal = null) {
+  const q = String(query || "").trim().slice(0, 120);
+  const googleUrl = "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q);
+  if (!q) return { query: q, images: [], googleUrl, source: "" };
+  if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
+  let images = [];
+  let source = "";
+  for (const [name, fn] of [["Wikimedia Commons", commonsImages], ["Wikipedia", wikiPageImages], ["Openverse", openverseImages]]) {
+    try {
+      images = await fn(q, signal);
+    } catch (e) {
+      if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+      images = [];
+    }
+    if (images.length) { source = name; break; }
+  }
+  const result = { query: q, images, googleUrl, source };
+  imgCache.set(q.toLowerCase(), result);
+  return result;
+}
+
+export function findImgTag(text) {
+  const m = /\[\[?\s*IMG\s*:\s*([^\]\n]+?)\s*\]?\]/i.exec(String(text || ""));
+  return m ? m[1].trim() : null;
 }

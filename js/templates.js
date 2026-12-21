@@ -40,9 +40,9 @@ export const MODES = {
 };
 
 export const LENGTHS = {
-  corto: { label: "Corto (2–3 líneas)", instruction: "LARGO: corto, de 2 a 3 líneas (máximo ~45 palabras).", maxTokens: 260 },
-  medio: { label: "Medio (4–6 líneas)", instruction: "LARGO: medio, de 4 a 6 líneas (máximo ~95 palabras).", maxTokens: 420 },
-  largo: { label: "Largo (7–10 líneas)", instruction: "LARGO: largo, de 7 a 10 líneas (máximo ~170 palabras).", maxTokens: 700 }
+  corto: { label: "Corto (1–3 frases)", instruction: "LARGO: MUY CORTO. De 1 a 3 frases cortas, máximo ~35–50 palabras. Directo, como un mensaje de WhatsApp. Sin listas.", maxTokens: 150 },
+  medio: { label: "Medio (3–5 frases)", instruction: "LARGO: corto-medio. De 3 a 5 frases, máximo ~70–95 palabras. Sin rodeos ni listas.", maxTokens: 260 },
+  largo: { label: "Largo (1–2 párrafos)", instruction: "LARGO: 1 o 2 párrafos breves, máximo ~130–170 palabras. Sin listas largas.", maxTokens: 420 }
 };
 
 export const DELAYS = [2, 3, 4, 7, 12];

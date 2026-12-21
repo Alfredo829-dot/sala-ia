@@ -100,7 +100,7 @@ function renderAgentBar() {
     .map((a) => {
       const speaking = loop.thinking && loop.thinking.id === a.id;
       const next = loop.forcedNext === a.id;
-      return `<button class="agent-chip ${a.muted ? "muted" : ""} ${speaking ? "speaking" : ""} ${next ? "next" : ""}" style="--c:${esc(a.color)}" data-action="give-word" data-id="${a.id}" title="Darle la palabra a ${esc(a.name)}">${esc(a.emoji)} ${esc(a.name)}${next ? " 👆" : ""}</button>`;
+      return `<button class="agent-chip ${a.muted ? "muted" : ""} ${speaking ? "speaking" : ""} ${next ? "next" : ""}" style="--c:${esc(a.color)}" data-action="give-word" data-id="${a.id}" title="Darle la palabra a ${esc(a.name)}">${avatarHtml(a, "av-chip")} ${esc(a.name)}${next ? " 👆" : ""}</button>`;
     })
     .join("") +
     evoChipHtml() +
@@ -161,15 +161,15 @@ function messageHtml(r, m) {
   }
   const title = m.hybrid ? "Varias mentes, una sola voz" : agentTitle(r, m.agentId);
   return `<div class="msg" style="--c:${esc(m.color || "#7c5cff")}">
-    <div class="msg-head"><span class="msg-avatar">${esc(m.emoji || "🙂")}</span><span class="msg-name">${esc(m.name)}</span>${title ? `<span class="msg-title">${esc(title)}</span>` : ""}${m.badge ? `<span class="msg-badge">${esc(m.badge)}</span>` : ""}</div>
-    ${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}${deliverablesHtml(r, m)}${toolsHtml(m)}${contributionsHtml(m)}</div>`;
+    <div class="msg-head"><span class="msg-avatar">${msgAvatarHtml(r, m)}</span><span class="msg-name">${esc(m.name)}</span>${title ? `<span class="msg-title">${esc(title)}</span>` : ""}${m.badge ? `<span class="msg-badge">${esc(m.badge)}</span>` : ""}</div>
+    ${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}${galleryHtml(m)}${deliverablesHtml(r, m)}${toolsHtml(m)}${contributionsHtml(m)}</div>`;
 }
 
 function typingHtml() {
   if (!loop.thinking) return "";
   const a = loop.thinking;
   return `<div class="msg typing" id="typing" style="--c:${esc(a.color)}">
-    <div class="msg-head"><span class="msg-avatar">${esc(a.emoji)}</span><span class="msg-name">✍️ ${esc(a.name)} pensando<span class="typing-dots"><span>.</span><span>.</span><span>.</span></span></span></div></div>`;
+    <div class="msg-head"><span class="msg-avatar">${avatarHtml(a, "av-msg")}</span><span class="msg-name">✍️ ${esc(a.name)} pensando<span class="typing-dots"><span>.</span><span>.</span><span>.</span></span></span></div></div>`;
 }
 
 function emptyHtml() {
@@ -734,7 +734,7 @@ function evoEstadoHtml() {
     <div class="evo-kv"><span>¿Frenar por falta de evidencia?</span><b>${o.shouldStopForLackOfEvidence ? "Sí" : "No"}</b></div>
   </section>
   <section class="evo-sec"><h3>🧑‍🤝‍🧑 Agentes activos · Agent Evolution</h3>
-    ${evoList(ov.agentEvo, (a) => `<div class="evo-item">${esc(a.emoji || "")} <b>${esc(a.name)}</b>${a.muted ? " 🔇" : ""} · ${a.turns} turnos · calidad ${a.avg ?? "—"} · cooperación ${a.coop}</div>`)}
+    ${evoList(ov.agentEvo, (a) => `<div class="evo-item">${avatarHtml(room().agents.find((x) => x.id === a.id) || a, "av-list")} <b>${esc(a.name)}</b>${a.muted ? " 🔇" : ""} · ${a.turns} turnos · calidad ${a.avg ?? "—"} · cooperación ${a.coop}</div>`)}
     ${ov.lineups.length ? `<div class="evo-item"><b>Neural Architect</b> recomienda (N${ov.lineups[0].level}): ${ov.lineups[0].lineup.map((x) => esc(x.name)).join(", ")}</div>` : ""}
   </section>
   <section class="evo-sec"><h3>🌀 Procesos de razonamiento recientes</h3>
@@ -801,6 +801,62 @@ function evoRendHtml() {
     ${evoList(vers, (v) => `<div class="evo-item"><b>v${v.n}</b> · ${esc(v.label)} · ${(v.snapshot.agents || []).length} agentes · ${(v.snapshot.applied || []).length} evoluciones<div>${evoTime(v.at)}</div>
       <div class="evo-row"><button class="btn btn-sm" data-action="evo-revert" data-id="${v.id}">↩️ Revertir</button></div></div>`, "Sin versiones todavía. Se guardan al aplicar una evolución o con 📸.")}</section>`;
 }
+
+
+/* ---------------- 🖼️ Galería y 📷 fotos de perfil (v4.1) ---------------- */
+function avatarHtml(a, cls) {
+  if (a && a.avatar) return `<img class="avatar-img ${cls}" src="${esc(a.avatar)}" alt="">`;
+  return esc((a && a.emoji) || "🙂");
+}
+function msgAvatarHtml(r, m) {
+  if (m.hybrid) return esc(m.emoji || "🧬");
+  const a = (r.agents || []).find((x) => x.id === m.agentId);
+  if (a && a.avatar) return `<img class="avatar-img av-msg" src="${esc(a.avatar)}" alt="">`;
+  return esc(m.emoji || "🙂");
+}
+function galleryHtml(m) {
+  const g = m.gallery;
+  if (!g) return "";
+  const imgs = (g.images || []).filter((x) => /^https:/.test(x.url || "")).slice(0, 2);
+  const gUrl = /^https:\/\/www\.google\.com\//.test(g.googleUrl || "") ? g.googleUrl : "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(g.query || "");
+  return `<div class="img-gallery">
+    ${imgs.length ? `<div class="img-strip">${imgs.map((x) => `<figure class="gal-item"><img src="${esc(x.url)}" data-full="${esc(x.full || x.url)}" alt="${esc(x.title || g.query)}" title="${esc(x.title || "")}" data-action="view-gallery" loading="lazy" referrerpolicy="no-referrer"><figcaption>${esc(String(x.title || "").slice(0, 40))}</figcaption></figure>`).join("")}</div>` : `<div class="small muted">🖼️ No encontré imagen directa para "${esc(g.query)}".</div>`}
+    <a class="gal-google" href="${esc(gUrl)}" target="_blank" rel="noopener noreferrer">🔍 Ver más en Google Imágenes</a>
+    ${g.source && imgs.length ? `<span class="small muted"> · ${esc(g.source)}</span>` : ""}
+  </div>`;
+}
+async function compressAvatar(file) {
+  const dataUrl = await compressImage(file, 400, 0.9);
+  const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = dataUrl; });
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = (img.naturalWidth - side) / 2, sy = (img.naturalHeight - side) / 2;
+  const out = Math.min(200, side);
+  const c = document.createElement("canvas");
+  c.width = out; c.height = out;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, out, out);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, out, out);
+  return c.toDataURL("image/jpeg", 0.78);
+}
+function refreshAvatarPreview() {
+  const p = $("#ag-avatar-preview");
+  if (!p || !editingAgent) return;
+  p.innerHTML = editingAgent.avatar ? `<img class="avatar-img" src="${esc(editingAgent.avatar)}" alt="Foto de perfil">` : `<span>${esc(editingAgent.emoji || "🙂")}</span>`;
+  const rm = $("#ag-avatar-remove");
+  if (rm) rm.classList.toggle("hidden", !editingAgent.avatar);
+}
+async function onAvatarPicked(e) {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!file || !editingAgent) return;
+  try {
+    editingAgent.avatar = await compressAvatar(file);
+    refreshAvatarPreview();
+  } catch {
+    toast("No se pudo leer esa imagen.", "bad");
+  }
+}
+document.addEventListener("change", (e) => { if (e.target && e.target.id === "avatar-input") onAvatarPicked(e); });
 
 /* ---------------- Panel lateral ---------------- */
 function openSheet(kind, tab = null) {
@@ -882,7 +938,7 @@ function agentsSettingsHtml() {
     ${r.agents.map((a) => `
       <div class="card agent-card ${a.muted ? "muted-agent" : ""}" style="--c:${esc(a.color)}">
         <div class="row between">
-          <div><span style="font-size:20px">${esc(a.emoji)}</span> <b style="color:${esc(a.color)}">${esc(a.name)}</b> <span class="muted small">${esc(a.title || "")}</span></div>
+          <div>${avatarHtml(a, "av-list")} <b style="color:${esc(a.color)}">${esc(a.name)}</b> <span class="muted small">${esc(a.title || "")}</span></div>
           <button class="btn btn-sm" data-action="toggle-mute" data-id="${a.id}">${a.muted ? "🔇 Silenciado" : "🔊 Activo"}</button>
         </div>
         ${a.stance ? `<div class="small" style="margin-top:4px"><b>Postura:</b> ${esc(a.stance)}</div>` : ""}
@@ -1012,7 +1068,17 @@ function openAgentEditor(agent) {
     <h2>${a.isNew ? "➕ Nuevo agente" : "✏️ Editar agente"}</h2>
     <div class="form-group"><label>Nombre</label><input id="ag-name" class="text-input" maxlength="30" value="${esc(a.name)}" placeholder="Ej. Karla" /></div>
     <div class="form-group"><label>Apodo / título</label><input id="ag-title" class="text-input" maxlength="40" value="${esc(a.title || "")}" placeholder="Ej. La Abogada del Diablo" /></div>
-    <div class="form-group"><label>Avatar</label><div class="emoji-pick">
+    <div class="form-group"><label>📷 Foto de perfil</label>
+      <div class="avatar-edit">
+        <div class="avatar-preview" id="ag-avatar-preview" style="--c:${esc(a.color)}">${a.avatar ? `<img class="avatar-img" src="${esc(a.avatar)}" alt="Foto de perfil">` : `<span>${esc(a.emoji || "🙂")}</span>`}</div>
+        <div class="avatar-edit-btns">
+          <button type="button" class="btn btn-sm" data-action="pick-avatar">📷 Subir foto</button>
+          <button type="button" class="btn btn-sm ${a.avatar ? "" : "hidden"}" id="ag-avatar-remove" data-action="remove-avatar">🗑️ Quitar foto</button>
+          <input type="file" id="avatar-input" accept="image/*" class="hidden" />
+        </div>
+      </div>
+      <span class="help">Si no subes foto, se usa el emoji.</span></div>
+    <div class="form-group"><label>Emoji (si no hay foto)</label><div class="emoji-pick">
       ${[...new Set([a.emoji, ...AGENT_EMOJIS])].map((e) => `<button class="emoji-opt ${e === a.emoji ? "active" : ""}" data-action="pick-emoji" data-emoji="${esc(e)}">${esc(e)}</button>`).join("")}
     </div></div>
     <div class="form-group"><label>Color</label><div class="swatches">
@@ -1042,7 +1108,8 @@ function saveAgentFromModal() {
     stance: $("#ag-stance").value.trim(),
     personality: $("#ag-personality").value.trim(),
     emoji: a.emoji,
-    color: a.color
+    color: a.color,
+    avatar: a.avatar || ""
   };
   if (a.isNew) {
     if (r.agents.length >= MAX_AGENTS) {
@@ -1241,6 +1308,12 @@ document.addEventListener("click", (e) => {
     case "intervene": doIntervene(); break;
     case "pick-image": $("#image-input").click(); break;
     case "remove-image": pendingImage = null; renderAttachPreview(); break;
+    case "view-gallery": {
+      $("#lightbox-img").src = btn.dataset.full || btn.src;
+      $("#lightbox-img").referrerPolicy = "no-referrer";
+      $("#lightbox").classList.remove("hidden");
+      break;
+    }
     case "view-image": {
       $("#lightbox-img").src = btn.src;
       $("#lightbox").classList.remove("hidden");
@@ -1340,6 +1413,11 @@ document.addEventListener("click", (e) => {
       renderAgentBar();
       break;
     }
+    case "pick-avatar": { const inp = $("#avatar-input"); if (inp) inp.click(); break; }
+    case "remove-avatar":
+      if (editingAgent) editingAgent.avatar = "";
+      refreshAvatarPreview();
+      break;
     case "pick-emoji":
       if (editingAgent) editingAgent.emoji = btn.dataset.emoji;
       document.querySelectorAll(".emoji-opt").forEach((x) => x.classList.toggle("active", x === btn));
