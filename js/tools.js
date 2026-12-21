@@ -526,6 +526,15 @@ export function pizarraSummaryText(room) {
 /* ---------------- 🖼️ Búsqueda de imágenes relacionadas (v4.1) ---------------- */
 const imgCache = new Map();
 
+function imageLinks(q) {
+  const e = encodeURIComponent(q);
+  return [
+    { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
+    { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
+  ];
+}
+
 async function fetchJsonT(url, signal, ms = 9000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -602,7 +611,7 @@ async function openverseImages(q, signal) {
 }
 
 /** Busca 1–2 imágenes reales relacionadas. Siempre incluye el link a Google Imágenes. */
-const UNSAFE_IMG_RE = /\b(desnud\w*|nud[ea]s?|nudity|sex[oy]?|sexual\w*|porn\w*|er[oó]tic\w*|xxx|hentai|nsfw|lencer[ií]a|lingerie|topless|bikini|playboy|tetas|nalgas|calcin\w*|encuer\w*|foll\w*|cog(?:er|ida)|culo|pene|vagina|sensual|seduc\w*|hot girl|chicas? hot)\b/i;
+const UNSAFE_IMG_RE = /\b(desnud\w*|nud[ea]s?|nudity|sex[oy]?|sexual\w*|porn\w*|er[oó]tic\w*|xxx|hentai|nsfw|lencer[ií]a|lingerie|topless|bikini|playboy|tetas|nalgas|calcin\w*|encuer\w*|foll\w*|cog(?:er|ida)|culo|pene|vagina|sensual|seduc\w*|hot girl|chicas? hot|niñ[oa]s? desnud\w*|child porn\w*|cp infantil|lolicon|jailbait|drogas? ilegales)\b/i;
 
 export function isUnsafeImageQuery(q) {
   return UNSAFE_IMG_RE.test(String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || UNSAFE_IMG_RE.test(String(q || ""));
@@ -611,23 +620,27 @@ export function isUnsafeImageQuery(q) {
 export async function searchImages(query, signal = null, opts = {}) {
   const q = String(query || "").trim().slice(0, 120);
   if (isUnsafeImageQuery(q) || (opts.safeOnly && /\b(mujer|chica|modelo|woman|girl|model)\b.*\b(sexy|sensual|cama|bed)\b/i.test(q))) {
-    return { query: q, images: [], googleUrl: "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q), source: "", blocked: true };
+    return { query: q, images: [], googleUrl: "", source: "", blocked: true, links: [] };
   }
   const googleUrl = "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q);
-  if (!q) return { query: q, images: [], googleUrl, source: "" };
+  if (!q) return { query: q, images: [], googleUrl, source: "", links: imageLinks(q) };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
-  let images = [];
-  let source = "";
-  for (const [name, fn] of [["Wikimedia Commons", commonsImages], ["Wikipedia", wikiPageImages], ["Openverse", openverseImages]]) {
-    try {
-      images = await fn(q, signal);
-    } catch (e) {
+  // Búsqueda abierta: junta resultados de todas las fuentes libres (sin filtro por tema)
+  const settled = await Promise.all([["Wikimedia Commons", commonsImages], ["Wikipedia", wikiPageImages], ["Openverse", openverseImages]].map(async ([name, fn]) => {
+    try { return await fn(q, signal); } catch (e) {
       if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
-      images = [];
+      return [];
     }
-    if (images.length) { source = name; break; }
+  }));
+  const images = [];
+  for (let i = 0; i < 2; i++) {
+    for (const list of settled) {
+      const x = list[i];
+      if (x && images.length < 3 && !images.some((y) => y.url === x.url) && !isUnsafeImageQuery(x.title)) images.push(x);
+    }
   }
-  const result = { query: q, images, googleUrl, source };
+  const source = [...new Set(images.map((x) => x.source))].join(" + ");
+  const result = { query: q, images, googleUrl, source, links: imageLinks(q) };
   imgCache.set(q.toLowerCase(), result);
   return result;
 }

@@ -826,14 +826,23 @@ function msgAvatarHtml(r, m) {
   if (a && a.avatar) return `<img class="avatar-img av-msg" src="${esc(a.avatar)}" alt="">`;
   return esc(m.emoji || "🙂");
 }
+function imageLinksFor(g) {
+  if (Array.isArray(g.links) && g.links.length) return g.links.filter((l) => /^https:\/\//.test(l.url || ""));
+  const e = encodeURIComponent(g.query || "");
+  return [
+    { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
+    { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
+  ];
+}
 function galleryHtml(m) {
   const g = m.gallery;
   if (!g) return "";
-  const imgs = (g.images || []).filter((x) => /^https:/.test(x.url || "")).slice(0, 2);
+  const imgs = (g.images || []).filter((x) => /^https:/.test(x.url || "")).slice(0, 3);
   const gUrl = /^https:\/\/www\.google\.com\//.test(g.googleUrl || "") ? g.googleUrl : "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(g.query || "");
   return `<div class="img-gallery">
     ${imgs.length ? `<div class="img-strip">${imgs.map((x) => `<figure class="gal-item"><img src="${esc(x.url)}" data-full="${esc(x.full || x.url)}" alt="${esc(x.title || g.query)}" title="${esc(x.title || "")}" data-action="view-gallery" loading="lazy" referrerpolicy="no-referrer"><figcaption>${esc(String(x.title || "").slice(0, 40))}</figcaption></figure>`).join("")}</div>` : `<div class="small muted">🖼️ No encontré imagen directa para "${esc(g.query)}".</div>`}
-    <a class="gal-google" href="${esc(gUrl)}" target="_blank" rel="noopener noreferrer">🔍 Ver más en Google Imágenes</a>
+    ${g.blocked ? `<div class="small muted">🚫 Imágenes no disponibles para esa búsqueda.</div>` : `<div class="search-links">${imageLinksFor(g).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join("")}</div>`}
     ${g.source && imgs.length ? `<span class="small muted"> · ${esc(g.source)}</span>` : ""}
   </div>`;
 }
