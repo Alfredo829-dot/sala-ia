@@ -1,4 +1,4 @@
-// Sala IA v4.6 — 🧭 El Camino: Alfredo pone una META y en qué PUNTO está.
+// Sala IA v4.6/v4.7 — 🧭 El Camino: Alfredo pone una META y en qué PUNTO está.
 // La sala arma el camino paso a paso. Si un paso ya no deja seguir, se regresa al último punto que sí funcionó,
 // saca 3 variantes, revisa cuál sí deja continuar, se queda con esa y sigue. Así hasta llegar a la meta o topar con un límite.
 // Es un plan / rastro de razonamiento, no hechos verificados.
@@ -176,37 +176,110 @@ export function formulaText(score) {
   return "P = (" + terms + ") / (" + ws + ") = " + fmtNum(score.num) + " / " + fmtNum(score.den) + " = " + fmtNum(score.p) + " → " + fmtPct(score.p);
 }
 
-/** Probabilidad del camino = producto de las probabilidades de los pasos que quedaron. */
+/* ---------------- v4.7: Bayes, probabilidad total e intersección condicional ---------------- */
+// Supuestos fijos de la app (no son datos medidos): qué tan esperable es cada evidencia si el factor ayuda o no.
+export const LIK = {
+  advance: { yes: 0.75, no: 0.35, label: "avanzó" },
+  blocked: { yes: 0.25, no: 0.65, label: "se atoró" }
+};
+export const ASSUME_NOTE = "Supuestos de la app: si el factor ayuda, avanzar era esperable con 0.75 y atorarse con 0.25; si no ayuda, avanzar 0.35 y atorarse 0.65. Si el factor no ayuda, la chance del paso baja a la mitad.";
+
+function clamp01(x) { return Math.min(1, Math.max(0, Number.isFinite(x) ? x : 0)); }
+
+/** Bayes: P(F|E) = P(E|F)·P(F) / [P(E|F)·P(F) + P(E|no F)·P(no F)] */
+function bayesUpdate(post, kind, factors) {
+  const L = LIK[kind];
+  return post.map((prior, i) => {
+    const pF = clamp01(prior);
+    const num = L.yes * pF;
+    const den = L.yes * pF + L.no * (1 - pF);
+    const after = den > 0 ? clamp01(num / den) : pF;
+    return {
+      name: factors[i] ? factors[i].name : "Factor " + (i + 1),
+      prior: pF, lYes: L.yes, lNo: L.no, pE: den, after,
+      text: (factors[i] ? factors[i].name : "Factor " + (i + 1)) + ": P(F|" + L.label + ") = " + fmtNum(L.yes) + "×" + fmtNum(pF) + " / (" + fmtNum(L.yes) + "×" + fmtNum(pF) + " + " + fmtNum(L.no) + "×" + fmtNum(1 - pF) + ") = " + fmtNum(num) + " / " + fmtNum(den) + " = " + fmtNum(after) + "  (antes " + fmtNum(pF) + ")"
+    };
+  });
+}
+
+/** Chance del factor condicionada a lo que ya pasó: s·q + (s/2)·(1−q), con q = P(factor ayuda | evidencia hasta aquí). */
+function condScore(c, chances, post) {
+  const base = scoreChances(c.factors, chances);
+  const parts = base.parts.map((x, i) => {
+    const q = post && post[i] != null ? clamp01(post[i]) : clamp01(c.factors[i] ? c.factors[i].chance : 0.5);
+    const cc = clamp01(x.ch * q + (x.ch / 2) * (1 - q));
+    return { ...x, q, cc, prod: x.w * cc };
+  });
+  const num = parts.reduce((a, x) => a + x.prod, 0);
+  const den = parts.reduce((a, x) => a + x.w, 0);
+  const p = den > 0 && parts.length ? clamp01(num / den) : null;
+  let text;
+  if (!parts.length) text = "P = — (no hay factores)";
+  else if (p == null) text = "P = — (la suma de pesos es 0; sube algún peso)";
+  else {
+    text = "chance cond. de cada factor = s×q + (s/2)×(1−q): " + parts.map((x) => fmtNum(x.ch) + "×" + fmtNum(x.q) + " + " + fmtNum(x.ch / 2) + "×" + fmtNum(1 - x.q) + " = " + fmtNum(x.cc)).join(" · ") +
+      "\nP(paso | camino hasta aquí) = (" + parts.map((x) => fmtNum(x.w) + "×" + fmtNum(x.cc)).join(" + ") + ") / (" + parts.map((x) => fmtNum(x.w)).join(" + ") + ") = " + fmtNum(num) + " / " + fmtNum(den) + " = " + fmtNum(p) + " → " + fmtPct(p);
+  }
+  return { parts, num, den, p, text, raw: base.p };
+}
+
+/** Ley de probabilidad total sobre las 3 variantes como casos: peso del caso = P(variante)/ΣP; P(seguir) = Σ P(seguir|caso)·P(caso). */
+function totalProb(variants) {
+  const ps = variants.map((v) => (v.score && v.score.p != null ? v.score.p : 0));
+  const sum = ps.reduce((a, b) => a + b, 0);
+  const cases = variants.map((v, k) => {
+    const pc = sum > 0 ? ps[k] / sum : (variants.length ? 1 / variants.length : 0);
+    return { k: k + 1, p: ps[k], caseP: pc, follow: v.ok ? 1 : 0 };
+  });
+  const total = clamp01(cases.reduce((a, x) => a + x.follow * x.caseP, 0));
+  const text = "P(caso j) = P(variante j) / ΣP = " + cases.map((x) => fmtNum(x.p) + "/" + fmtNum(sum) + " = " + fmtNum(x.caseP)).join(" · ") +
+    "\nP(seguir) = Σ P(seguir|caso)×P(caso) = " + cases.map((x) => x.follow + "×" + fmtNum(x.caseP)).join(" + ") + " = " + fmtNum(total) + " → " + fmtPct(total) +
+    "\nP(atorarse aquí) = 1 − " + fmtNum(total) + " = " + fmtNum(1 - total);
+  return { cases, total, text };
+}
+
+/** Probabilidad del camino = intersección vía condicional: P(p1)·P(p2|p1)·P(p3|p1∩p2)… */
 export function pathProbability(c) {
   const steps = (c.nodes || []).slice(1);
   if (!steps.length) return { p: null, text: "P(camino) = — (todavía no hay pasos)" };
-  const ps = steps.map((n) => scoreChances(c.factors, n.chances).p);
+  const ps = steps.map((n) => (n.pCond != null ? n.pCond : scoreChances(c.factors, n.chances).p));
   if (ps.some((x) => x == null)) return { p: null, text: "P(camino) = — (la suma de pesos es 0)" };
-  const p = ps.reduce((a, b) => a * b, 1);
-  return { p, text: "P(camino) = " + ps.map(fmtNum).join(" × ") + " = " + fmtNum(p) + " → " + fmtPct(p) };
+  const p = clamp01(ps.reduce((a, b) => a * b, 1));
+  return { p, comp: 1 - p, text: "P(camino) = " + ps.map(fmtNum).join(" × ") + " = " + fmtNum(p) + " → " + fmtPct(p) + "\nP(no lograrlo por este camino) = 1 − " + fmtNum(p) + " = " + fmtNum(1 - p) + " → " + fmtPct(1 - p) };
 }
 
-/** Recalcula con los factores actuales (incluye lo que Alfredo editó). */
+/** Recalcula con los factores actuales (incluye lo que Alfredo editó), pasando por la ruta en orden y actualizando con Bayes. */
 export function recalcCamino(c) {
   if (!Array.isArray(c.factors)) c.factors = [];
-  for (const n of c.nodes || []) {
-    if (n.origin === "inicio") continue;
-    n.chances = normChances(n.chances, c);
-    n.p = scoreChances(c.factors, n.chances).p;
-  }
+  for (const n of c.nodes || []) if (n.origin !== "inicio") n.chances = normChances(n.chances, c);
+  let post = c.factors.map((f) => clamp01(clampChance(f.chance)));
+  let kept = 0; // pasos que siguen en la ruta actual
   for (const e of c.log || []) {
     if (e.kind === "advance" || e.kind === "pick") {
       e.chances = normChances(e.chances, c);
-      e.score = scoreChances(c.factors, e.chances);
-    }
-    if (e.kind === "variants") {
+      e.postBefore = post.slice();
+      e.score = condScore(c, e.chances, post);
+      kept++;
+      const node = c.nodes[kept];
+      if (node) { node.pCond = e.score.p; node.chances = e.chances; }
+      e.bayes = bayesUpdate(post, "advance", c.factors);
+      post = e.bayes.map((b) => b.after);
+    } else if (e.kind === "blocked") {
+      e.bayes = bayesUpdate(post, "blocked", c.factors);
+      post = e.bayes.map((b) => b.after);
+    } else if (e.kind === "back") {
+      kept = Math.min(kept, Number(e.n) || 0);
+    } else if (e.kind === "variants") {
+      e.postBefore = post.slice();
       for (const v of e.variants || []) {
         v.chances = normChances(v.chances, c);
-        v.score = scoreChances(c.factors, v.chances);
+        v.score = condScore(c, v.chances, post);
       }
       e.bestNow = pickBestVariant(e.variants || []);
+      e.total = totalProb(e.variants || []);
     }
   }
+  c.posterior = post;
   c.pathProb = pathProbability(c);
   return c;
 }
@@ -291,7 +364,7 @@ async function threeVariants(c, idx, signal) {
     why: oneLine(v.porque, 300),
     chances: normChances(v.chances, c)
   }));
-  for (const v of variants) v.score = scoreChances(c.factors, v.chances);
+  for (const v of variants) v.score = condScore(c, v.chances, null);
   const chosen = pickBestVariant(variants);
   const whyChosen = chosen > 0
     ? "De las que dejan seguir, la " + chosen + " tiene la probabilidad más alta (" + fmtPct(variants[chosen - 1].score.p) + ")."
@@ -421,6 +494,17 @@ export async function runCamino(c, { signal = null, onUpdate = () => {} } = {}) 
           break;
         }
         logPush(c, { kind: "variants", n: backIdx, variants: v.variants, chosen: v.chosen, why: v.whyChosen });
+        recalcCamino(c);
+        {
+          const ev = c.log[c.log.length - 1];
+          const best = ev.bestNow || 0;
+          if (best !== v.chosen) {
+            v.chosen = best;
+            ev.chosen = best;
+            v.whyChosen = best > 0 ? "De las que dejan seguir, la " + best + " tiene la probabilidad más alta después de actualizar con Bayes (" + fmtPct(v.variants[best - 1].score.p) + ")." : "Ninguna de las 3 deja seguir.";
+            ev.why = v.whyChosen;
+          }
+        }
         upd();
         if (v.chosen > 0) {
           const pick = v.variants[v.chosen - 1];
@@ -516,9 +600,155 @@ export function caminoToText(c) {
   bestPathLines(c).forEach((x) => L.push(x));
   if (c.result) L.push("", "🏁 Resultado: " + c.result);
   if (c.note) L.push("", c.note);
-  if (c.pathProb) L.push("", c.pathProb.text);
+  L.push("", "📐 Actualizaciones con Bayes (antes → después):");
+  for (const e of c.log || []) {
+    if (e.bayes && e.bayes.length) {
+      L.push((e.kind === "blocked" ? "🚧 Se atoró:" : "➡️ Avanzó:"));
+      e.bayes.forEach((b) => L.push("   " + b.text));
+    }
+    if (e.kind === "variants" && e.total) L.push("🔀 Probabilidad total de seguir desde las variantes:", ...e.total.text.split("\n").map((x) => "   " + x));
+  }
+  L.push(ASSUME_NOTE);
+  if (c.pathProb) L.push("", c.pathProb.text, "Cada paso es P(paso | camino hasta aquí), después de actualizar con Bayes.");
   L.push(PROB_LABEL);
   L.push("", "Avances: " + c.advances + "/" + MAX_ADVANCES + " · Regresos: " + c.backtracks + "/" + MAX_BACKTRACKS);
   L.push("(Es un plan, no hechos verificados.)");
   return L.join("\n");
+}
+
+/* ---------------- v4.7: fórmulas extra, solo con datos que Alfredo escribe ---------------- */
+function num(v) {
+  if (v === "" || v == null) return null;
+  const n = Number(String(v).replace(",", "."));
+  return Number.isFinite(n) ? n : null;
+}
+function intNonNeg(v) {
+  const n = num(v);
+  return n != null && Number.isInteger(n) && n >= 0 ? n : null;
+}
+function prob01(v) {
+  const n = num(v);
+  if (n == null) return null;
+  const p = n > 1 && n <= 100 ? n / 100 : n;
+  return p >= 0 && p <= 1 ? p : null;
+}
+function logC(n, k) {
+  if (k < 0 || k > n) return -Infinity;
+  let s = 0;
+  for (let i = 1; i <= k; i++) s += Math.log(n - k + i) - Math.log(i);
+  return s;
+}
+function binomPmf(n, k, p) {
+  if (k < 0 || k > n) return 0;
+  if (p === 0) return k === 0 ? 1 : 0;
+  if (p === 1) return k === n ? 1 : 0;
+  return Math.exp(logC(n, k) + k * Math.log(p) + (n - k) * Math.log(1 - p));
+}
+
+export const EXTRA_FORMULAS = [
+  { key: "clasica", title: "🎲 Clásica (opciones igual de probables)", formula: "P = favorables / total", fields: [["fav", "Favorables a la meta"], ["tot", "Opciones en total"]] },
+  { key: "binomial", title: "🔁 Binomial (intentos repetidos)", formula: "P(X = k) = C(n,k) · p^k · (1−p)^(n−k)", fields: [["n", "n intentos"], ["k", "k éxitos"], ["p", "p de éxito en cada intento (0 a 1)"]] },
+  { key: "poisson", title: "⏱️ Poisson (veces que pasa algo)", formula: "P(X = k) = λ^k · e^(−λ) / k!", fields: [["lam", "λ promedio de veces"], ["k", "k veces"]] },
+  { key: "hiper", title: "🃏 Hipergeométrica (sacar sin reponer)", formula: "P = C(K,k) · C(N−K, n−k) / C(N, n)", fields: [["N", "N total"], ["K", "K que sirven"], ["n", "n que sacas"], ["k", "k que sirven de los que sacas"]] },
+  { key: "union", title: "🔗 Unión (dos cosas que pueden pasar las dos)", formula: "P(A ∪ B) = P(A) + P(B) − P(A ∩ B)", fields: [["pa", "P(A)"], ["pb", "P(B)"], ["pab", "P(A y B)"]] },
+  { key: "inter", title: "✖️ Intersección vía condicional", formula: "P(A ∩ B) = P(A|B) · P(B)", fields: [["pagb", "P(A|B)"], ["pb", "P(B)"]] },
+  { key: "bf", title: "⚖️ Factor de Bayes (comparar 2 variantes)", formula: "BF = verosimilitud 1 / verosimilitud 2", fields: [["l1", "Qué tan esperable es lo que pasó si la variante 1 es la buena (0 a 1)"], ["l2", "Lo mismo si la variante 2 es la buena (0 a 1)"]] },
+  { key: "escenarios", title: "🌐 Escenarios (aproximación de la probabilidad total)", formula: "P ≈ Σ P(meta | escenario i) · P(escenario i)", fields: [["lista", "Un escenario por línea: probabilidad del escenario, probabilidad de la meta en ese escenario. Ej: 0.3, 0.8"]] }
+];
+
+/** Calcula una fórmula extra con lo que Alfredo escribió. Devuelve null si faltan datos. */
+export function computeExtra(key, inp = {}) {
+  const out = { key, ok: false, p: null, lines: [], use: !!inp.use };
+  const miss = (m) => { out.msg = m; return out; };
+  if (key === "clasica") {
+    const f = intNonNeg(inp.fav), t = intNonNeg(inp.tot);
+    if (f == null || t == null || t === 0) return miss("Escribe favorables y total (enteros, total mayor que 0).");
+    if (f > t) return miss("Las favorables no pueden ser más que el total.");
+    out.p = clamp01(f / t);
+    out.lines.push("P = " + f + " / " + t + " = " + fmtNum(out.p) + " → " + fmtPct(out.p));
+  } else if (key === "binomial") {
+    const n = intNonNeg(inp.n), k = intNonNeg(inp.k), p = prob01(inp.p);
+    if (n == null || k == null || p == null) return miss("Escribe n, k y p.");
+    if (n > 1000) return miss("Usa n hasta 1000.");
+    if (k > n) return miss("k no puede ser mayor que n.");
+    const pk = clamp01(binomPmf(n, k, p));
+    let ge = 0;
+    for (let i = k; i <= n; i++) ge += binomPmf(n, i, p);
+    out.p = pk;
+    out.lines.push("P(X = " + k + ") = C(" + n + "," + k + ") · " + fmtNum(p) + "^" + k + " · " + fmtNum(1 - p) + "^" + (n - k) + " = " + fmtNum(pk) + " → " + fmtPct(pk));
+    out.lines.push("P(X ≥ " + k + ") = " + fmtNum(clamp01(ge)) + " → " + fmtPct(clamp01(ge)));
+  } else if (key === "poisson") {
+    const lam = num(inp.lam), k = intNonNeg(inp.k);
+    if (lam == null || lam < 0 || k == null) return miss("Escribe λ (0 o más) y k.");
+    if (k > 500) return miss("Usa k hasta 500.");
+    let lf = 0;
+    for (let i = 2; i <= k; i++) lf += Math.log(i);
+    const pk = lam === 0 ? (k === 0 ? 1 : 0) : clamp01(Math.exp(k * Math.log(lam) - lam - lf));
+    out.p = pk;
+    out.lines.push("P(X = " + k + ") = " + fmtNum(lam) + "^" + k + " · e^(−" + fmtNum(lam) + ") / " + k + "! = " + fmtNum(pk) + " → " + fmtPct(pk));
+  } else if (key === "hiper") {
+    const N = intNonNeg(inp.N), K = intNonNeg(inp.K), n = intNonNeg(inp.n), k = intNonNeg(inp.k);
+    if ([N, K, n, k].some((x) => x == null) || N === 0) return miss("Escribe N, K, n y k (enteros).");
+    if (K > N || n > N) return miss("K y n no pueden ser mayores que N.");
+    if (k > n || k > K || n - k > N - K) return miss("Esos números no se pueden combinar.");
+    const p = clamp01(Math.exp(logC(K, k) + logC(N - K, n - k) - logC(N, n)));
+    out.p = p;
+    out.lines.push("P = C(" + K + "," + k + ") · C(" + (N - K) + "," + (n - k) + ") / C(" + N + "," + n + ") = " + fmtNum(p) + " → " + fmtPct(p));
+  } else if (key === "union") {
+    const a = prob01(inp.pa), b = prob01(inp.pb), ab = prob01(inp.pab);
+    if (a == null || b == null || ab == null) return miss("Escribe P(A), P(B) y P(A y B).");
+    if (ab > Math.min(a, b) + 1e-9) return miss("P(A y B) no puede ser mayor que P(A) ni que P(B).");
+    const p = a + b - ab;
+    if (p > 1 + 1e-9) return miss("Así sale más de 1; revisa los números.");
+    out.p = clamp01(p);
+    out.lines.push("P(A ∪ B) = " + fmtNum(a) + " + " + fmtNum(b) + " − " + fmtNum(ab) + " = " + fmtNum(out.p) + " → " + fmtPct(out.p));
+  } else if (key === "inter") {
+    const agb = prob01(inp.pagb), b = prob01(inp.pb);
+    if (agb == null || b == null) return miss("Escribe P(A|B) y P(B).");
+    out.p = clamp01(agb * b);
+    out.lines.push("P(A ∩ B) = " + fmtNum(agb) + " × " + fmtNum(b) + " = " + fmtNum(out.p) + " → " + fmtPct(out.p));
+  } else if (key === "bf") {
+    const l1 = prob01(inp.l1), l2 = prob01(inp.l2);
+    if (l1 == null || l2 == null || l2 === 0) return miss("Escribe las dos verosimilitudes (la segunda mayor que 0).");
+    const bf = l1 / l2;
+    out.bf = bf;
+    out.p = clamp01(l1 / (l1 + l2));
+    const who = bf > 1.05 ? "favorece a la variante 1" : bf < 0.95 ? "favorece a la variante 2" : "no favorece claramente a ninguna";
+    out.lines.push("BF = " + fmtNum(l1) + " / " + fmtNum(l2) + " = " + fmtNum(bf) + " → " + who + ". No es una prueba.");
+    out.lines.push("Parte de la variante 1 = " + fmtNum(l1) + " / (" + fmtNum(l1) + " + " + fmtNum(l2) + ") = " + fmtNum(out.p));
+  } else if (key === "escenarios") {
+    const rows = String(inp.lista || "").split(/\n|;/).map((x) => x.trim()).filter(Boolean);
+    const sc = [];
+    for (const r of rows) {
+      const [a, b] = r.split(/[,|\s]+/).map((x) => prob01(x));
+      if (a == null || b == null) return miss("Cada línea lleva dos números entre 0 y 1, separados por coma.");
+      sc.push([a, b]);
+    }
+    if (sc.length < 2) return miss("Escribe al menos 2 escenarios.");
+    const sw = sc.reduce((s, x) => s + x[0], 0);
+    if (sw <= 0) return miss("Las probabilidades de los escenarios suman 0.");
+    const p = clamp01(sc.reduce((s, x) => s + (x[0] / sw) * x[1], 0));
+    out.p = p;
+    out.lines.push("Suma de probabilidades de escenarios = " + fmtNum(sw) + (Math.abs(sw - 1) > 1e-6 ? " (se normaliza para que sume 1)" : ""));
+    out.lines.push("P ≈ " + sc.map((x) => fmtNum(x[1]) + "×" + fmtNum(x[0] / sw)).join(" + ") + " = " + fmtNum(p) + " → " + fmtPct(p));
+    out.lines.push("Es una aproximación con los escenarios que escribiste, no una integral.");
+  }
+  out.ok = out.p != null || out.bf != null;
+  return out;
+}
+
+/** Combina la probabilidad del camino con las fórmulas extra que Alfredo marcó "usar". Promedio simple, mostrado. */
+export function combinedProbability(c) {
+  const base = c.pathProb && c.pathProb.p != null ? c.pathProb.p : null;
+  const used = [];
+  for (const f of EXTRA_FORMULAS) {
+    const inp = c.extras && c.extras[f.key];
+    if (!inp || !inp.use) continue;
+    const r = computeExtra(f.key, inp);
+    if (r.ok && r.p != null) used.push({ title: f.title, p: r.p });
+  }
+  if (!used.length || base == null) return { used, p: null, text: "" };
+  const vals = [base, ...used.map((u) => u.p)];
+  const p = clamp01(vals.reduce((a, b) => a + b, 0) / vals.length);
+  return { used, p, text: "P(combinada) = (" + vals.map(fmtNum).join(" + ") + ") / " + vals.length + " = " + fmtNum(p) + " → " + fmtPct(p) + "\nCambió el número por: " + used.map((u) => u.title).join(", ") + " (promedio simple con la P del camino)." };
 }

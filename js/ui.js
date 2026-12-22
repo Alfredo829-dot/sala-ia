@@ -27,7 +27,7 @@ import {
 import {
   ensureCaminos, getCamino, newCamino, runCamino, recalcCamino, localRefusal, hasKeys as caminoHasKeys,
   bestPathLines, caminoToText, pathProbability, formulaText, clampChance, clampWeight, fmtNum, defaultFactors,
-  PROB_LABEL, MAX_ADVANCES, MAX_BACKTRACKS
+  PROB_LABEL, MAX_ADVANCES, MAX_BACKTRACKS, ASSUME_NOTE, EXTRA_FORMULAS, computeExtra, combinedProbability
 } from "./camino.js";
 
 const state = loadState();
@@ -178,7 +178,7 @@ function camFactorsHtml(c, scope, editable) {
 }
 
 function camScoreHtml(score) {
-  return '<div class="cam-formula">' + esc(formulaText(score)) + '</div>';
+  return '<div class="cam-formula">' + esc(score && score.text ? score.text : formulaText(score)) + '</div>';
 }
 
 function camLogHtml(c) {
@@ -186,8 +186,8 @@ function camLogHtml(c) {
   for (const e of c.log || []) {
     if (e.kind === "factors") continue;
     if (e.kind === "start") h += '<div class="cam-step start"><div class="cam-tag">📍 Inicio</div><div class="ens-text">' + esc(e.text) + '</div></div>';
-    else if (e.kind === "advance") h += '<div class="cam-step adv"><div class="cam-tag">➡️ Paso ' + e.n + ' · avanzó</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>';
-    else if (e.kind === "blocked") h += '<div class="cam-step blocked"><div class="cam-tag">🚧 Se atoró · ya no pudo pasar</div><div class="ens-text">' + esc(e.text) + '</div></div>';
+    else if (e.kind === "advance") h += '<div class="cam-step adv"><div class="cam-tag">➡️ Paso ' + e.n + ' · avanzó</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>' + ((e.bayes || []).length ? '<div class="cam-bayes"><b>🧮 Bayes (' + (e.kind === "blocked" ? "evidencia: se atoró" : "evidencia: avanzó") + ')</b>' + e.bayes.map((b) => '<div class="cam-formula">' + esc(b.text) + '</div>').join("") + '</div>' : "");
+    else if (e.kind === "blocked") h += '<div class="cam-step blocked"><div class="cam-tag">🚧 Se atoró · ya no pudo pasar</div><div class="ens-text">' + esc(e.text) + '</div></div>' + ((e.bayes || []).length ? '<div class="cam-bayes"><b>🧮 Bayes (evidencia: se atoró)</b>' + e.bayes.map((b) => '<div class="cam-formula">' + esc(b.text) + '</div>').join("") + '</div>' : "");
     else if (e.kind === "back") h += '<div class="cam-step back"><div class="cam-tag">↩️ Se regresó a ' + (e.n === 0 ? "Inicio" : "Paso " + e.n) + '</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + '</div>';
     else if (e.kind === "variants") {
       h += '<div class="cam-step vars"><div class="cam-tag">🔀 3 variantes desde ' + (e.n === 0 ? "Inicio" : "Paso " + e.n) + '</div>';
@@ -198,9 +198,10 @@ function camLogHtml(c) {
       });
       if (e.why) h += '<div class="cam-why"><b>Por qué:</b> ' + esc(e.why) + '</div>';
       if (e.bestNow && e.chosen && e.bestNow !== e.chosen) h += '<div class="cam-why">✏️ Con tus números actuales, la más alta que deja seguir sería la ' + e.bestNow + '. El camino se armó con los números de ese momento.</div>';
+      if (e.total) h += '<div class="cam-bayes"><b>🌐 Probabilidad total de seguir desde aquí</b><div class="cam-formula">' + esc(e.total.text) + '</div></div>';
       h += '</div>';
     }
-    else if (e.kind === "pick") h += '<div class="cam-step pick"><div class="cam-tag">✅ Se quedó con la variante ' + e.variant + ' · Paso ' + e.n + '</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>';
+    else if (e.kind === "pick") h += '<div class="cam-step pick"><div class="cam-tag">✅ Se quedó con la variante ' + e.variant + ' · Paso ' + e.n + '</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>' + ((e.bayes || []).length ? '<div class="cam-bayes"><b>🧮 Bayes (' + (e.kind === "blocked" ? "evidencia: se atoró" : "evidencia: avanzó") + ')</b>' + e.bayes.map((b) => '<div class="cam-formula">' + esc(b.text) + '</div>').join("") + '</div>' : "");
     else if (e.kind === "goal") h += '<div class="cam-step goal"><div class="cam-tag">🎯 Llegó a la meta</div><div class="ens-text">' + esc(e.text) + '</div></div>';
     else if (e.kind === "refuse") h += '<div class="cam-step blocked"><div class="cam-tag">🚫 No se puede</div><div class="ens-text">' + esc(e.text) + '</div></div>';
   }
@@ -252,9 +253,11 @@ function caminoSheetHtml() {
         (c.result ? '<div class="ens-plan"><b>Resultado:</b><div class="ens-text">' + esc(c.result) + '</div></div>' : "") +
         (c.note ? '<div class="cam-why">' + esc(c.note) + '</div>' : "") +
         '<div class="cam-prob"><b>🎲 Probabilidad del camino</b><div class="cam-formula">' + esc(pp.text) + '</div>' +
-        '<div class="small muted">Cada paso: P = Σ(peso × chance) / Σ(peso). El camino multiplica las P de los pasos que quedaron.</div>' +
+        '<div class="small muted">Cada paso es P(paso | camino hasta aquí): su probabilidad después de actualizar los factores con Bayes según lo que avanzó o se atoró. El camino multiplica esas probabilidades (intersección vía condicional).</div>' +
+        '<div class="small muted">' + esc(ASSUME_NOTE) + '</div>' +
+        (function () { const cb = combinedProbability(c); return cb.text ? '<div class="cam-prob"><b>🧩 Probabilidad combinada</b><div class="cam-formula">' + esc(cb.text) + '</div></div>' : ""; })() +
         '<div class="cam-label-prob">' + esc(PROB_LABEL) + '</div></div>' +
-        '<div class="row ens-actions"><button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
+      '</div>' + camExtrasHtml(c) + '<div class="card"><div class="row ens-actions"><button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
         '<button class="btn btn-sm" data-action="camino-share" data-id="' + esc(c.id) + '">📤 Compartir</button>' +
         '<button class="btn btn-sm btn-danger" data-action="camino-del" data-id="' + esc(c.id) + '">🗑️ Borrar</button></div></div>';
     }
@@ -310,6 +313,47 @@ async function startCamino() {
     if (sheetKind === "camino") renderSheet();
     if (c.status === "llegado") toast("🎯 El camino llegó a la meta.", "ok");
   }
+}
+
+
+function camExtrasHtml(c) {
+  const ex = c.extras || {};
+  let h = '<details class="card cam-extras"><summary><b>🧮 Más fórmulas (opcionales, con tus números)</b></summary>' +
+    '<div class="small muted">Solo se calculan si escribes los datos. La app no inventa conteos. Si marcas "usar", se promedian con la probabilidad del camino.</div>';
+  for (const f of EXTRA_FORMULAS) {
+    const inp = ex[f.key] || {};
+    const r = computeExtra(f.key, inp);
+    h += '<div class="cam-extra" data-extra="' + f.key + '"><b>' + esc(f.title) + '</b><div class="cam-formula">' + esc(f.formula) + '</div>';
+    for (const [k, label] of f.fields) {
+      h += '<label class="cam-label">' + esc(label) + '</label>';
+      if (k === "lista") h += '<textarea class="text-input ens-input" rows="3" data-x="' + k + '">' + esc(inp[k] || "") + '</textarea>';
+      else h += '<input class="text-input cam-xinput" inputmode="decimal" data-x="' + k + '" value="' + esc(inp[k] ?? "") + '" />';
+    }
+    const anyFilled = f.fields.some(([k]) => String(inp[k] ?? "").trim() !== "");
+    if (anyFilled) h += r.ok ? r.lines.map((l) => '<div class="cam-formula">' + esc(l) + '</div>').join("") : '<div class="cam-why">' + esc(r.msg || "") + '</div>';
+    if (f.key !== "bf" || true) h += '<label class="cam-use"><input type="checkbox" data-x="use" ' + (inp.use ? "checked" : "") + ' /> Usar este resultado en la combinación</label>';
+    h += '</div>';
+  }
+  h += '<button class="btn btn-primary btn-full" data-action="camino-extras-calc" data-id="' + esc(c.id) + '">🧮 Calcular fórmulas</button>' +
+    '<div class="cam-why">No se calculan ELBO ni Bayes jerárquico: necesitan un conjunto de datos que la app no tiene.</div>' +
+    '<div class="cam-label-prob">' + esc(PROB_LABEL) + '</div></details>';
+  return h;
+}
+
+function saveCaminoExtras(id) {
+  const c = getCamino(state, id);
+  if (!c) return;
+  const extras = {};
+  document.querySelectorAll(".cam-extra").forEach((box) => {
+    const o = {};
+    box.querySelectorAll("[data-x]").forEach((el) => { o[el.dataset.x] = el.type === "checkbox" ? el.checked : el.value; });
+    extras[box.dataset.extra] = o;
+  });
+  c.extras = extras;
+  persist();
+  renderSheet();
+  const d = document.querySelector(".cam-extras"); if (d) d.open = true;
+  toast("🧮 Fórmulas calculadas.", "ok");
 }
 
 function saveCaminoFactors(id) {
@@ -1616,7 +1660,7 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.6</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.7</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -2024,6 +2068,7 @@ document.addEventListener("click", (e) => {
     case "camino-draft-add": { captureCaminoDrafts(); caminoDraft.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); renderSheet(); const d = document.querySelector(".cam-draft-factors"); if (d) d.open = true; break; }
     case "camino-add-factor": { const c = getCamino(state, btn.dataset.id); if (!c || caminoBusy) break; const fs = readCaminoFactorInputs("saved"); if (fs) c.factors = fs; c.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); persist(); renderSheet(); break; }
     case "camino-save-factors": saveCaminoFactors(btn.dataset.id); break;
+    case "camino-extras-calc": saveCaminoExtras(btn.dataset.id); break;
     case "camino-copy": { const c = getCamino(state, btn.dataset.id); if (c) copyText(caminoToText(c), "📋 Camino copiado."); break; }
     case "camino-share": { const c = getCamino(state, btn.dataset.id); if (!c) break; const txt = caminoToText(c); shareText("🧭 El Camino — Sala IA", txt).then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; se copió."); }); break; }
     case "camino-del": { const c = getCamino(state, btn.dataset.id); if (!c || (caminoBusy && caminoRunningId === c.id)) break; if (!confirm("¿Borrar este camino?")) break; state.caminos = ensureCaminos(state).filter((x) => x.id !== c.id); if (caminoCurrentId === c.id) caminoCurrentId = null; persist(); renderSheet(); toast("🗑️ Camino borrado."); break; }
