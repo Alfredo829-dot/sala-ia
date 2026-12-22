@@ -1660,7 +1660,7 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.7.1</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.7.2</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -2049,7 +2049,9 @@ async function handleInstall() {
 
 /* ---------------- Eventos ---------------- */
 document.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-action]");
+  const raw = e.target;
+  const el = raw && raw.nodeType === 1 ? raw : raw && raw.parentElement;
+  const btn = el && typeof el.closest === "function" ? el.closest("[data-action]") : null;
   if (!btn) return;
   const a = btn.dataset.action;
   const r = room();
