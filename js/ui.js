@@ -13,6 +13,10 @@ import {
   applyProposal, discardProposal, revertToVersion, saveVersion, addProposal, recordUserIntervention, noteTurnError, omegaView
 } from "./evolution.js";
 import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks } from "./tools.js";
+import {
+  openViewer, compressWithLib, snapshotImages, backupImagesToIdb, restoreImagesFromIdb, pruneIdbImages, idbImageStats,
+  searchHistory, renderMarkdownSafe, shareText, shareFile
+} from "./extras.js";
 
 const state = loadState();
 let deferredInstallPrompt = null;
@@ -36,7 +40,19 @@ let unseenNew = 0;
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const room = () => getActiveRoom(state);
-const persist = () => saveState(state);
+let idbTimer = null;
+const persist = () => {
+  const snap = snapshotImages(state); // antes de guardar: localStorage puede borrar fotos si se llena
+  const ok = saveState(state);
+  // v4.3: copia de fotos en IndexedDB; si localStorage borró fotos por falta de espacio, se recuperan
+  clearTimeout(idbTimer);
+  idbTimer = setTimeout(async () => {
+    await backupImagesToIdb(state, snap);
+    const n = await restoreImagesFromIdb(state);
+    if (n) { renderAgentBar(); rerenderMessages(); }
+  }, 400);
+  return ok;
+};
 
 function esc(s) {
   return String(s ?? "")
@@ -130,10 +146,20 @@ function toolsHtml(m) {
   }).join("") + `</div>`;
 }
 
+function deliverableBodyHtml(d) {
+  const content = d.content || "";
+  const isHtml = d.format === "html" || /<html[\s>]|<!doctype/i.test(content);
+  if (!isHtml) {
+    const md = renderMarkdownSafe(content);
+    if (md) return '<div class="deliv-md">' + md + '</div>';
+  }
+  return '<pre class="deliv-pre">' + esc(content) + '</pre>';
+}
+
 function deliverableCardHtml(d) {
   return `<div class="deliv-card" style="--c:${esc(d.color || "#c084fc")}">
     <div class="deliv-head"><span>📦 <b>${esc(d.title)}</b></span><span class="small muted">${esc(d.emoji || "")} ${esc(d.by || "")} · .${d.format === "html" ? "html" : "md"}</span></div>
-    <details class="deliv-body"><summary>Ver contenido</summary><pre class="deliv-pre">${esc(d.content || "")}</pre></details>
+    <details class="deliv-body"><summary>Ver contenido</summary>${deliverableBodyHtml(d)}</details>
     <div class="row deliv-actions">
       <button class="btn btn-sm" data-action="copy-deliv" data-id="${esc(d.id)}">📋 Copiar</button>
       <button class="btn btn-sm" data-action="dl-deliv" data-id="${esc(d.id)}" data-fmt="md">⬇ .md</button>
@@ -157,12 +183,12 @@ function messageHtml(r, m) {
     const img = m.image
       ? `<img class="msg-img" src="${esc(m.image)}" alt="Imagen de Alfredo" data-action="view-image" loading="lazy" />`
       : m.imageDropped ? `<div class="img-dropped">📷 (imagen liberada para ahorrar espacio)</div>` : "";
-    return `<div class="msg user">
+    return `<div class="msg user" data-mid="${esc(m.id || "")}">
       <div class="msg-head"><span class="msg-avatar">🙋</span><span class="msg-name">Alfredo</span></div>
       ${img}${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}</div>`;
   }
   const title = m.hybrid ? "Varias mentes, una sola voz" : agentTitle(r, m.agentId);
-  return `<div class="msg" style="--c:${esc(m.color || "#7c5cff")}">
+  return `<div class="msg" data-mid="${esc(m.id || "")}" style="--c:${esc(m.color || "#7c5cff")}">
     <div class="msg-head"><span class="msg-avatar">${msgAvatarHtml(r, m)}</span><span class="msg-name">${esc(m.name)}</span>${title ? `<span class="msg-title">${esc(title)}</span>` : ""}${m.badge ? `<span class="msg-badge">${esc(m.badge)}</span>` : ""}</div>
     ${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ""}${galleryHtml(m)}${deliverablesHtml(r, m)}${toolsHtml(m)}${contributionsHtml(m)}</div>`;
 }
@@ -327,6 +353,15 @@ function initDock() {
 
 /* ---------------- Imágenes ---------------- */
 async function compressImage(file, maxDim = 1024, quality = 0.78) {
+  // v4.3: primero Compressor.js (corrige orientación de fotos del cel); si falla, el canvas de siempre
+  try {
+    const out = await compressWithLib(file, maxDim, quality);
+    if (typeof out === "string" && out.startsWith("data:image/")) return out;
+  } catch {}
+  return compressImageCanvas(file, maxDim, quality);
+}
+
+async function compressImageCanvas(file, maxDim = 1024, quality = 0.78) {
   let bmp;
   try {
     bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -925,6 +960,17 @@ function renderSheet() {
   if (body) body.scrollTop = scroll;
   const bf = $("#backup-file");
   if (bf) bf.addEventListener("change", onBackupFile);
+  const hs = $("#hist-search");
+  if (hs && !hs.dataset.bound) {
+    hs.dataset.bound = "1";
+    hs.addEventListener("input", () => {
+      histQuery = hs.value;
+      const box = $("#hist-results");
+      if (box) box.innerHTML = histResultsHtml(histQuery);
+    });
+  }
+  const st = $("#idb-stats");
+  if (st) idbImageStats().then((s) => { const el = $("#idb-stats"); if (s && el) el.textContent = "📷 Fotos guardadas aparte (IndexedDB): " + s.count + " · ~" + s.kb + " KB. Así no se borran si falta espacio."; }).catch(() => {});
 }
 
 function settingsSheetHtml() {
@@ -961,6 +1007,7 @@ function salaSettingsHtml() {
       <button class="btn" data-action="copy-conv">📋 Copiar</button>
       <button class="btn" data-action="export-md">⬇ .md</button>
       <button class="btn" data-action="export-txt">⬇ .txt</button>
+      <button class="btn" data-action="share-conv">📤 Compartir</button>
       <button class="btn btn-danger" data-action="clear">🧹 Limpiar</button>
     </div></div>`;
 }
@@ -1028,9 +1075,11 @@ function moreSettingsHtml() {
       <p class="small muted">Salas, agentes e historial. No incluye tus llaves.</p>
       <div class="row">
         <button class="btn" data-action="backup-export">⬇ Exportar JSON</button>
+        <button class="btn" data-action="share-backup">📤 Compartir respaldo</button>
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
-      </div></div>
-    <div class="card"><h3>ℹ️ Sala IA v3.1</h3>
+      </div>
+      <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
+    <div class="card"><h3>ℹ️ Sala IA v4.3</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -1072,6 +1121,19 @@ function pizarraSheetHtml() {
     </div>`);
 }
 
+let histQuery = "";
+function histResultsHtml(q) {
+  if (String(q || "").trim().length < 2) return "";
+  let hits = [];
+  try { hits = searchHistory(state, q); } catch { return '<div class="small muted">No se pudo buscar.</div>'; }
+  if (!hits.length) return '<div class="small muted">Sin resultados para "' + esc(q) + '".</div>';
+  return '<div class="small muted">' + hits.length + ' resultado' + (hits.length === 1 ? "" : "s") + '</div>' + hits.map((h) =>
+    '<button class="hist-hit" data-action="jump-msg" data-room="' + esc(h.roomId) + '" data-mid="' + esc(h.msgId) + '">' +
+      '<span class="small"><b>' + esc(h.roomEmoji) + ' ' + esc(h.roomName) + '</b> · ' + esc(h.who) + (h.at ? " · " + esc(fmtDate(h.at)) : "") + '</span>' +
+      '<span class="hist-snip">' + esc(h.snippet) + '</span>' +
+    '</button>').join("");
+}
+
 function roomsSheetHtml() {
   const rooms = [...state.rooms].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   return sheetShell("🗂️ Salas", null, `
@@ -1079,6 +1141,10 @@ function roomsSheetHtml() {
       <div class="preset-grid">
         ${Object.values(ROOM_PRESETS).map((p) => `<button class="preset" data-action="new-room" data-preset="${p.id}"><span class="pe">${p.emoji}</span><b>${esc(p.name)}</b><small>${esc(p.desc)}</small></button>`).join("")}
       </div></div>
+    <div class="card"><h3>🔎 Buscar en el historial</h3>
+      <input id="hist-search" class="hist-search" type="search" placeholder="Busca una palabra en todas tus salas…" autocomplete="off" value="${esc(histQuery)}" />
+      <div id="hist-results" class="hist-results">${histResultsHtml(histQuery)}</div>
+      <span class="help">Encuentra mensajes, salas y entregables aunque escribas sin acentos o con algún error.</span></div>
     ${rooms.map((r) => {
       const active = r.id === state.activeRoomId;
       const n = r.messages.filter((m) => m.role === "agent").length;
@@ -1344,14 +1410,48 @@ document.addEventListener("click", (e) => {
     case "pick-image": $("#image-input").click(); break;
     case "remove-image": pendingImage = null; renderAttachPreview(); break;
     case "view-gallery": {
-      $("#lightbox-img").src = btn.dataset.full || btn.src;
-      $("#lightbox-img").referrerPolicy = "no-referrer";
-      $("#lightbox").classList.remove("hidden");
+      const strip = btn.closest(".img-strip");
+      const imgs = strip ? [...strip.querySelectorAll("img")] : [btn];
+      const opened = openViewerSafe(imgs.map((im) => ({ src: im.dataset.full || im.src, alt: im.alt, width: im.naturalWidth, height: im.naturalHeight })), imgs.indexOf(btn));
+      if (!opened) {
+        $("#lightbox-img").src = btn.dataset.full || btn.src;
+        $("#lightbox-img").referrerPolicy = "no-referrer";
+        $("#lightbox").classList.remove("hidden");
+      }
       break;
     }
     case "view-image": {
-      $("#lightbox-img").src = btn.src;
-      $("#lightbox").classList.remove("hidden");
+      const opened = openViewerSafe([{ src: btn.src, alt: btn.alt, width: btn.naturalWidth, height: btn.naturalHeight }], 0);
+      if (!opened) {
+        $("#lightbox-img").src = btn.src;
+        $("#lightbox").classList.remove("hidden");
+      }
+      break;
+    }
+    case "share-conv": {
+      const text = roomToText(r, false);
+      shareText("Sala IA — " + r.name, text).then((ok) => { if (!ok) copyText(text, "📋 Tu cel no deja compartir directo; conversación copiada."); });
+      break;
+    }
+    case "share-backup": {
+      const json = exportBackup(state);
+      const name = "sala-ia-respaldo-" + new Date().toISOString().slice(0, 10) + ".json";
+      shareFile(name, json, "application/json").then((ok) => { if (!ok) downloadText(name, json, "application/json"); });
+      break;
+    }
+    case "jump-msg": {
+      const rid = btn.dataset.room;
+      if (rid && rid !== state.activeRoomId && state.rooms.some((x) => x.id === rid)) switchRoom(rid);
+      closeSheet();
+      refreshAll();
+      const mid = btn.dataset.mid;
+      const el = mid ? document.querySelector('[data-mid="' + CSS.escape(mid) + '"]') : null;
+      if (el) {
+        stickToBottom = false;
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        el.classList.add("msg-flash");
+        setTimeout(() => el.classList.remove("msg-flash"), 2200);
+      }
       break;
     }
     case "close-lightbox": $("#lightbox").classList.add("hidden"); break;
@@ -1532,6 +1632,19 @@ document.addEventListener("click", (e) => {
 
 window.addEventListener("pagehide", () => persist());
 
+function openViewerSafe(items, index) {
+  try { return openViewer(items, index); } catch { return false; }
+}
+
 initDock();
 initPwa();
 refreshAll();
+// v4.3: al abrir, recupera desde IndexedDB fotos que localStorage haya borrado
+(async () => {
+  try {
+    await backupImagesToIdb(state);
+    const n = await restoreImagesFromIdb(state);
+    if (n) { renderAgentBar(); rerenderMessages(); }
+    pruneIdbImages(state);
+  } catch {}
+})();
