@@ -312,7 +312,7 @@ export async function createSeedFromRoom(state, room, { force = false, signal = 
         "El campo siguientePaso debe ser una acción concreta que Alfredo pueda hacer desde su celular.",
         parentSeed
           ? "Además compara contra la SEMILLA ANTERIOR y escribe en 'cambios' qué cambió exactamente entre v" + parentSeed.version + " y esta nueva ronda, usando solo lo que se dijo."
-          : "Como es versión 1, deja 'cambios' como cadena vacía "".",
+          : "Como es versión 1, deja 'cambios' como cadena vacía.",
         "Devuelve ÚNICAMENTE un JSON válido sin texto extra con estas llaves exactas:",
         '{"resumen":"...","ideaFuerte":"...","desacuerdo":"...","preguntaClave":"...","siguientePaso":"...","cambios":"..."}',
         "Cada valor debe ser corto (1 a 2 frases, máximo 260 caracteres), directo y fácil de leer en pantalla de celular."
