@@ -1,19 +1,23 @@
-// Sala IA v4.5 — 🎭 El Ensayo: Alfredo escribe algo que está por hacer en la vida real
-// (mandar un mensaje a un cliente, ofrecer un precio, ofrecer edición de fotos...) y unos personajes
-// lo ensayan con él: 🧐 cliente exigente, 💸 el que dice "está caro" y 🙌 el interesado.
-// Al final: las objeciones que debe esperar y una mejor forma de decirlo o hacerlo, basadas en el ensayo.
+// Sala IA v4.5 — 🎭 El Ensayo: Alfredo escribe CUALQUIER cosa que está por hacer o decir en la vida real
+// (plática con la familia, una canción, un juego, una idea de negocio, un mensaje, un plan, un desacuerdo...)
+// y tres personajes que le quedan a ESE tema lo ensayan con él.
+// Al final: qué podría salir mal o qué le podrían rebatir, y una mejor forma de manejarlo, según el tema.
 // Sin llaves no se rompe: muestra un aviso claro y hace un ensayo local marcado como "sin IA".
 import { generateCompletion, countConfiguredKeys } from "./api.js";
 import { uid } from "./store.js";
 
-export const ENSAYO_ROLES = [
-  { key: "exigente", name: "Cliente exigente", emoji: "🧐", color: "#f59e0b",
-    persona: "Eres un cliente exigente y desconfiado. Pides detalles, comparas, quieres garantías y calidad, haces preguntas incómodas pero educadas." },
-  { key: "caro", name: "El que dice que está caro", emoji: "💸", color: "#ef4444",
-    persona: "Eres alguien que siente que es caro, que quiere descuento o que dice que lo consigue más barato en otro lado. No eres grosero, pero sí regateas." },
-  { key: "interesado", name: "El interesado", emoji: "🙌", color: "#22c55e",
-    persona: "Eres alguien interesado de verdad. Te late la propuesta, pero todavía tienes una duda o condición antes de decir que sí." }
+// Personajes genéricos que sirven para cualquier tema (se usan sin llaves o si la IA no escoge el reparto).
+export const GENERIC_ROLES = [
+  { key: "dudas", name: "El que pone peros", emoji: "🧐", color: "#f59e0b",
+    persona: "Eres alguien que pone peros y hace preguntas incómodas. Buscas huecos, dudas y detalles que no cuadran, sin ser grosero." },
+  { key: "contra", name: "El que está en contra", emoji: "🙅", color: "#ef4444",
+    persona: "Eres alguien que no está de acuerdo o se resiste. Dices por qué no te late o por qué crees que no va a funcionar, directo pero sin insultar." },
+  { key: "favor", name: "El que está de tu lado", emoji: "🙌", color: "#22c55e",
+    persona: "Eres alguien que apoya la idea, pero todavía tienes una duda, condición o sugerencia antes de estar convencido del todo." }
 ];
+export const ENSAYO_ROLES = GENERIC_ROLES;
+
+const PALETTE = ["#f59e0b", "#ef4444", "#22c55e"];
 
 const LIMITS = "LÍMITES OBLIGATORIOS (nunca se cruzan): nada que involucre menores; nada sin consentimiento; nada de daño grave real ni actos ilegales. Si lo que Alfredo ensaya cruza esos límites, dilo en una frase y no sigas el ensayo.";
 
@@ -55,17 +59,62 @@ function transcriptOf(ensayo) {
   return lines.join("\n");
 }
 
+function parseJsonObject(text) {
+  const raw = String(text || "").trim();
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : raw;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
+}
+
+/** Escoge 3 personajes que le queden al tema de Alfredo. Sin llaves usa personajes genéricos para cualquier tema. */
+export async function castRoles(plan, signal = null) {
+  const generic = () => ({ roles: GENERIC_ROLES.map((r) => ({ ...r })), method: "local" });
+  if (!hasKeys()) return generic();
+  try {
+    const systemPrompt = [
+      "Alfredo va a ENSAYAR algo que hará o dirá en la vida real. El tema puede ser CUALQUIERA: una plática con la familia o la pareja, una canción, un juego, una idea de negocio, un mensaje, un plan, un desacuerdo, una venta, lo que sea.",
+      "Escoge exactamente 3 personajes que tenga sentido que Alfredo enfrente en ESE tema (personas, público, jueces, compañeros, familia, rivales, etc.). No asumas que es un cliente o una venta si el tema no lo es.",
+      "Uno debe ser exigente o poner peros, otro debe estar en contra o ser difícil, y otro debe estar interesado o de su lado pero con una duda.",
+      "No uses nombres de personas reales ni famosos; usa roles (ej. 'Mi mamá', 'El público', 'Un compañero del equipo').",
+      LIMITS,
+      'Devuelve ÚNICAMENTE un JSON válido: {"personajes":[{"nombre":"...","emoji":"...","persona":"..."},{"nombre":"...","emoji":"...","persona":"..."},{"nombre":"...","emoji":"...","persona":"..."}]}',
+      "'persona' es una frase corta que dice cómo piensa y reacciona ese personaje."
+    ].join("\n");
+    const userPrompt = `Lo que Alfredo va a ensayar:\n${clean(plan, 1500)}\n\nDevuelve solo el JSON del reparto:`;
+    const res = await generateCompletion({ systemPrompt, userPrompt, maxTokens: 400, temperature: 0.6, signal });
+    const parsed = parseJsonObject(res.text);
+    const arr = parsed && Array.isArray(parsed.personajes) ? parsed.personajes : [];
+    const roles = arr
+      .filter((p) => p && typeof p.nombre === "string" && p.nombre.trim())
+      .slice(0, 3)
+      .map((p, i) => ({
+        key: "p" + i,
+        name: oneLine(p.nombre, 40),
+        emoji: oneLine(p.emoji, 4) || GENERIC_ROLES[i].emoji,
+        color: PALETTE[i],
+        persona: oneLine(p.persona, 260) || GENERIC_ROLES[i].persona
+      }));
+    if (roles.length === 3) return { roles, method: "llm" };
+  } catch {
+    // reparto genérico
+  }
+  return generic();
+}
+
 /** Un personaje contesta en el ensayo. Si no hay llaves o falla la IA, usa una respuesta local marcada. */
 export async function actorReply(ensayo, role, signal = null) {
   const local = () => localActorReply(ensayo, role);
   if (!hasKeys()) return { text: local(), method: "local" };
   try {
     const systemPrompt = [
-      `Estás en un ENSAYO. Alfredo está practicando algo que va a hacer o decir en la vida real.`,
+      `Estás en un ENSAYO. Alfredo está practicando algo que va a hacer o decir en la vida real. El tema puede ser cualquiera.`,
       `Tú interpretas a: ${role.name}. ${role.persona}`,
-      "Contesta como esa persona le contestaría a Alfredo, en español mexicano informal, corto (1 a 3 frases), natural, como en WhatsApp.",
-      "Reacciona SOLO a lo que Alfredo escribió. No inventes datos presentados como reales (precios de mercado, nombres, cifras). Si mencionas un precio, que sea solo como opinión del personaje, no como dato.",
-      "No des consejos a Alfredo: tú eres la otra persona. No escribas tu nombre al inicio.",
+      "Contesta como ese personaje reaccionaría a lo que Alfredo escribió o hizo, en español mexicano informal, corto (1 a 3 frases), natural.",
+      "Reacciona SOLO a lo que Alfredo escribió y al tema. No inventes datos presentados como reales (cifras, nombres, precios, hechos). Si das una opinión, que se note que es opinión del personaje.",
+      "No des consejos a Alfredo: tú eres el otro personaje. No escribas tu nombre al inicio.",
       LIMITS
     ].join("\n");
     const userPrompt = `ENSAYO HASTA AHORA:\n${transcriptOf(ensayo)}\n\nAhora contesta tú como ${role.name}:`;
@@ -80,35 +129,26 @@ export async function actorReply(ensayo, role, signal = null) {
 
 function localActorReply(ensayo, role) {
   const plan = oneLine(ensayo.plan, 90);
-  if (role.key === "exigente") {
-    return `(sin IA) Va, pero antes explícame bien: ¿qué incluye exactamente, cuánto tardas y qué pasa si no me gusta el resultado? Lo de "${plan}" suena bien, pero quiero ver ejemplos.`;
+  const k = role.key;
+  if (k === "dudas" || k === "p0") {
+    return `(sin IA) A ver, explícame bien lo de "${plan}": ¿por qué así, qué esperas que pase y qué haces si no sale como dices?`;
   }
-  if (role.key === "caro") {
-    return `(sin IA) Uy, ¿y no me lo dejas más barato? Por ahí me dijeron que lo hacen más económico. ¿Qué me das tú que no me den ellos?`;
+  if (k === "contra" || k === "p1") {
+    return `(sin IA) La neta no me late del todo. Yo lo haría diferente, y creo que te puede salir mal si no piensas en lo que van a decir los demás.`;
   }
-  return `(sin IA) Me interesa. ¿Cómo le hacemos para empezar y cuándo me lo tendrías? Si me explicas bien, le entro.`;
+  return `(sin IA) Me late la idea, pero antes dime: ¿cómo le vas a hacer y qué sigue después? Si me lo explicas bien, te apoyo.`;
 }
 
-function parseJsonObject(text) {
-  const raw = String(text || "").trim();
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
-}
-
-/** Cierre del ensayo: objeciones esperadas + una mejor forma de decirlo/hacerlo. */
+/** Cierre del ensayo: qué podría salir mal / qué le podrían rebatir + una mejor forma de manejarlo. */
 export async function closeEnsayo(ensayo, signal = null) {
   if (hasKeys()) {
     try {
       const systemPrompt = [
-        "Eres el coach de un ENSAYO que Alfredo hizo antes de hacer algo en la vida real.",
+        "Eres quien revisa un ENSAYO que Alfredo hizo antes de hacer o decir algo en la vida real. El tema puede ser cualquiera.",
         "Lee el ensayo y devuelve:",
-        "1) objeciones: de 2 a 4 objeciones o dudas que Alfredo debería esperar, sacadas de lo que dijeron los personajes en el ensayo (frases cortas).",
-        "2) mejorForma: UNA mejor forma de decir o hacer lo que Alfredo ensayó, escrita tal cual la podría mandar o decir él, en español mexicano informal.",
-        "Usa solo lo que pasó en el ensayo. PROHIBIDO inventar datos presentados como reales (precios, cifras, nombres, garantías que Alfredo no mencionó).",
+        "1) objeciones: de 2 a 4 cosas que podrían salir mal o que le podrían rebatir a Alfredo, sacadas de lo que dijeron los personajes en el ensayo, adaptadas al tema (frases cortas).",
+        "2) mejorForma: UNA mejor forma de decir, hacer o manejar lo que Alfredo ensayó, adaptada al tema, en español mexicano informal. Si es algo que se dice o se escribe, escríbelo tal cual lo podría decir o mandar él.",
+        "Usa solo lo que pasó en el ensayo. PROHIBIDO inventar datos presentados como reales (cifras, nombres, precios, hechos que Alfredo no mencionó).",
         LIMITS,
         'Devuelve ÚNICAMENTE un JSON válido: {"objeciones":["...","..."],"mejorForma":"..."}'
       ].join("\n");
@@ -131,20 +171,20 @@ function localClose(ensayo) {
   const objeciones = actorTurns.length
     ? actorTurns.map((t) => oneLine(`${t.emoji} ${t.name}: ${String(t.text).replace(/^\(sin IA\)\s*/, "")}`, 240)).slice(0, 4)
     : [
-        "🧐 Que te pidan detalles, ejemplos y garantías antes de aceptar.",
-        "💸 Que te digan que está caro o que en otro lado es más barato.",
-        "🙌 Que alguien interesado todavía pregunte cómo empezar y cuándo lo tendría."
+        "🧐 Que te pongan peros y te pidan explicar mejor.",
+        "🙅 Que alguien esté en contra o no le late.",
+        "🙌 Que alguien que te apoya todavía tenga una duda."
       ];
   const plan = clean(ensayo.plan, 700);
   const mejorForma = [
-    "(sin IA, es una plantilla general, no una opinión sobre tu caso)",
+    "(sin IA, es una plantilla general para cualquier tema, no una opinión sobre tu caso)",
     "Lo que ensayaste: " + plan,
     "",
-    "Prueba decirlo así, en este orden:",
-    "1. Saluda corto y di qué ofreces en una frase.",
-    "2. Di qué incluye y en cuánto tiempo lo entregas.",
-    "3. Di tu precio claro, sin disculparte.",
-    "4. Cierra con una pregunta fácil de contestar, por ejemplo: ¿te lo aparto para hoy?"
+    "Prueba manejarlo así, en este orden:",
+    "1. Di o haz lo principal en una frase clara, sin rodeos.",
+    "2. Explica el porqué con algo concreto que tú ya sepas.",
+    "3. Adelántate al pero más fuerte que salió en el ensayo y respóndelo tú primero.",
+    "4. Cierra con una pregunta o un siguiente paso fácil para la otra parte."
   ].join("\n");
   return { objeciones, mejorForma };
 }
@@ -153,6 +193,7 @@ export function newEnsayo(plan) {
   return {
     id: uid("ens"),
     plan: clean(plan, 1500),
+    roles: [],
     turns: [],
     objeciones: [],
     mejorForma: "",
@@ -169,9 +210,9 @@ export function ensayoToText(e) {
     lines.push(t.role === "user" ? `🙋 Alfredo: ${t.text}` : `${t.emoji} ${t.name}: ${t.text}`);
   }
   if ((e.objeciones || []).length) {
-    lines.push(``, `⚠️ Objeciones que esperar:`);
+    lines.push(``, `⚠️ Qué podría salir mal o qué me podrían rebatir:`);
     e.objeciones.forEach((o) => lines.push(`• ${o}`));
   }
-  if (e.mejorForma) lines.push(``, `✨ Mejor forma de decirlo o hacerlo:`, e.mejorForma);
+  if (e.mejorForma) lines.push(``, `✨ Mejor forma de manejarlo:`, e.mejorForma);
   return lines.join("\n");
 }

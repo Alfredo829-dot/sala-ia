@@ -22,7 +22,7 @@ import {
   realMessagesOf, createSeedFromRoom, makePlantedPayload, compareSeeds, seedToText
 } from "./seeds.js";
 import {
-  ENSAYO_ROLES, ensureEnsayos, getEnsayo, hasKeys as ensayoHasKeys, actorReply, closeEnsayo, newEnsayo, ensayoToText
+  castRoles, ensureEnsayos, getEnsayo, hasKeys as ensayoHasKeys, actorReply, closeEnsayo, newEnsayo, ensayoToText
 } from "./ensayo.js";
 
 const state = loadState();
@@ -153,15 +153,16 @@ function ensayoSheetHtml() {
 
   if (!cur) {
     const examples = [
-      "Mandarle mensaje a un cliente para ofrecerle edición de fotos de su boda",
-      "Decirle a un cliente mi precio sin que me regatee",
-      "Ofrecer mis servicios de retoque a un fotógrafo"
+      "Hablar con mi familia de algo que no les va a gustar",
+      "Presentar una canción nueva frente a otros",
+      "Mandarle un mensaje a alguien para proponerle algo",
+      "Defender mi idea en un desacuerdo"
     ];
     body += `<div class="card ens-hero">
       <h3 style="margin:0 0 6px">🎭 El Ensayo</h3>
-      <p class="small muted" style="margin:0 0 8px">Escribe algo que vas a hacer o decir en la vida real. Tres personajes lo ensayan contigo: 🧐 un cliente exigente, 💸 uno que dice que está caro y 🙌 uno interesado. Al final te digo qué objeciones esperar y una mejor forma de decirlo.</p>
+      <p class="small muted" style="margin:0 0 8px">Escribe CUALQUIER cosa que vas a hacer o decir en la vida real: una plática con la familia, una canción, un juego, una idea de negocio, un mensaje, un plan, un desacuerdo… Tres personajes que le quedan a tu tema lo ensayan contigo. Al final te digo qué podría salir mal o qué te podrían rebatir, y una mejor forma de manejarlo.</p>
       ${noKeysNote}
-      <textarea id="ensayo-plan" class="text-input ens-input" rows="4" maxlength="1500" placeholder="Ej. Le voy a mandar a un cliente: Hola, te edito tus fotos de boda por...">${esc(ensayoDraft)}</textarea>
+      <textarea id="ensayo-plan" class="text-input ens-input" rows="4" maxlength="1500" placeholder="Ej. Voy a decirle a mi familia que… / Voy a enseñar mi rola nueva… / Le voy a mandar a…">${esc(ensayoDraft)}</textarea>
       <div class="ens-examples">${examples.map((x) => `<button class="chip" data-action="ensayo-example" data-text="${esc(x)}">${esc(x)}</button>`).join("")}</div>
       <button class="btn btn-primary btn-full" data-action="ensayo-start" ${ensayoBusy ? "disabled" : ""}>${ensayoBusy ? "⏳ Ensayando…" : "🎭 Empezar ensayo"}</button>
     </div>`;
@@ -188,12 +189,12 @@ function ensayoSheetHtml() {
       </div>`;
     } else {
       body += `<div class="card ens-result">
-        <h3 style="margin:0 0 6px">⚠️ Objeciones que debes esperar</h3>
-        ${(e.objeciones || []).length ? `<ul class="ens-obj">${e.objeciones.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="small muted">Sin objeciones anotadas.</div>`}
-        <div class="row ens-actions"><button class="btn btn-sm" data-action="ensayo-copy" data-id="${esc(e.id)}" data-piece="obj">📋 Copiar objeciones</button></div>
+        <h3 style="margin:0 0 6px">⚠️ Qué podría salir mal o qué te podrían rebatir</h3>
+        ${(e.objeciones || []).length ? `<ul class="ens-obj">${e.objeciones.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="small muted">Nada anotado.</div>`}
+        <div class="row ens-actions"><button class="btn btn-sm" data-action="ensayo-copy" data-id="${esc(e.id)}" data-piece="obj">📋 Copiar</button></div>
       </div>
       <div class="card ens-result better">
-        <h3 style="margin:0 0 6px">✨ Una mejor forma de decirlo o hacerlo</h3>
+        <h3 style="margin:0 0 6px">✨ Una mejor forma de manejarlo</h3>
         <div class="ens-text">${esc(e.mejorForma || "")}</div>
         <div class="row ens-actions">
           <button class="btn btn-sm btn-primary" data-action="ensayo-copy" data-id="${esc(e.id)}" data-piece="mejor">📋 Copiar</button>
@@ -211,7 +212,15 @@ function ensayoSheetHtml() {
 }
 
 async function runEnsayoRound(e) {
-  for (const role of ENSAYO_ROLES) {
+  if (!Array.isArray(e.roles) || e.roles.length !== 3) {
+    ensayoStatus = "🎭 Escogiendo personajes para tu tema…";
+    if (sheetKind === "ensayo") renderSheet();
+    const cast = await castRoles(e.plan);
+    e.roles = cast.roles;
+    if (cast.method === "local") e.method = "local";
+    persist();
+  }
+  for (const role of e.roles) {
     ensayoStatus = `${role.emoji} ${role.name} está contestando…`;
     if (sheetKind === "ensayo") renderSheet();
     const res = await actorReply(e, role);
@@ -1793,7 +1802,7 @@ document.addEventListener("click", (e) => {
       if (!e) break;
       const piece = btn.dataset.piece;
       if (piece === "mejor") copyText(e.mejorForma || "", "📋 Mejor forma copiada.");
-      else if (piece === "obj") copyText((e.objeciones || []).map((o) => "• " + o).join("\n"), "📋 Objeciones copiadas.");
+      else if (piece === "obj") copyText((e.objeciones || []).map((o) => "• " + o).join("\n"), "📋 Copiado.");
       else copyText(ensayoToText(e), "📋 Ensayo copiado.");
       break;
     }
