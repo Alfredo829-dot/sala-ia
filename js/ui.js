@@ -24,6 +24,11 @@ import {
 import {
   castRoles, ensureEnsayos, getEnsayo, hasKeys as ensayoHasKeys, actorReply, closeEnsayo, newEnsayo, ensayoToText
 } from "./ensayo.js";
+import {
+  ensureCaminos, getCamino, newCamino, runCamino, recalcCamino, localRefusal, hasKeys as caminoHasKeys,
+  bestPathLines, caminoToText, pathProbability, formulaText, clampChance, clampWeight, fmtNum, defaultFactors,
+  PROB_LABEL, MAX_ADVANCES, MAX_BACKTRACKS
+} from "./camino.js";
 
 const state = loadState();
 let deferredInstallPrompt = null;
@@ -38,6 +43,12 @@ let ensayoCurrentId = null; // ensayo abierto en la vista
 let ensayoStatus = "";
 let ensayoDraft = "";
 let ensayoReplyDraft = "";
+let caminoBusy = false;
+let caminoCurrentId = null;
+let caminoRunningId = null;
+let caminoAbort = null;
+let caminoStatus = "";
+let caminoDraft = { meta: "", punto: "", contexto: "", factors: [] };
 let lastEmptySuggestId = null;
 
 const loop = {
@@ -108,6 +119,223 @@ function closeModal() {
   $("#modal-backdrop").classList.add("hidden");
 }
 
+
+
+/* ---------------- 🧭 El Camino (v4.6) ---------------- */
+function openCamino() {
+  if (loop.status === "running") toast("La sala está platicando. Toca ⏸ Pausar o ⏹ Detener y luego abre 🧭 El Camino.");
+  openSheet("camino");
+}
+
+function captureCaminoDrafts() {
+  const m = $("#camino-meta"); if (m) caminoDraft.meta = m.value;
+  const p = $("#camino-punto"); if (p) caminoDraft.punto = p.value;
+  const x = $("#camino-contexto"); if (x) caminoDraft.contexto = x.value;
+  const df = readCaminoFactorInputs("draft");
+  if (df) caminoDraft.factors = df;
+}
+
+function readCaminoFactorInputs(scope) {
+  const box = document.querySelector('[data-cam-factors="' + scope + '"]');
+  if (!box) return null;
+  const rows = [...box.querySelectorAll(".cam-factor")];
+  return rows.map((row) => ({
+    name: String(row.querySelector('[data-f="name"]')?.value || "").trim().slice(0, 80),
+    weight: clampWeight(row.querySelector('[data-f="weight"]')?.value, 1),
+    chance: clampChance(row.querySelector('[data-f="chance"]')?.value, 0.5),
+    source: row.dataset.source || "tuyo"
+  })).filter((f) => f.name);
+}
+
+function camStatusLabel(c) {
+  return ({ corriendo: "⏳ armando", llegado: "🎯 llegó a la meta", limite: "⛔ no llegó (tope)", detenido: "⏹ detenido", rechazado: "🚫 rechazado", error: "⚠️ se cortó" })[c.status] || c.status;
+}
+
+function camFactorsHtml(c, scope, editable) {
+  const fs = c.factors || [];
+  const src = c.factorsSource === "propuesto" ? "🤖 Propuestos por la IA (son propuesta, no datos). Lo que tú cambies es lo que usa la fórmula."
+    : c.factorsSource === "plantilla" ? "📋 Factores de plantilla (sin IA). Cámbialos por los que de verdad importan para tu meta."
+    : "✍️ Tus factores.";
+  let h = '<div class="card cam-factors" data-cam-factors="' + scope + '"><h3 style="margin:0 0 4px">⚖️ Factores que importan</h3><div class="small muted">' + esc(src) + '</div>';
+  h += '<div class="cam-fhead"><span>Factor</span><span>Peso</span><span>Chance</span></div>';
+  fs.forEach((f, i) => {
+    h += '<div class="cam-factor" data-source="' + esc(f.source || "tuyo") + '">' +
+      (editable ? '<input class="text-input" data-f="name" maxlength="80" value="' + esc(f.name) + '" />' : '<div class="cam-fname">' + esc(f.name) + '</div>') +
+      (editable ? '<input class="text-input" data-f="weight" type="number" inputmode="decimal" min="0" max="10" step="0.5" value="' + esc(fmtNum(f.weight)) + '" />' : '<div>' + esc(fmtNum(f.weight)) + '</div>') +
+      (editable ? '<input class="text-input" data-f="chance" type="number" inputmode="decimal" min="0" max="1" step="0.05" value="' + esc(fmtNum(f.chance)) + '" />' : '<div>' + esc(fmtNum(f.chance)) + '</div>') +
+      '</div>';
+  });
+  h += '<div class="small muted" style="margin-top:6px">Peso = qué tanto importa (0 a 10). Chance = qué tan probable es que ayude (0 a 1; también puedes poner 60 para 60%).</div>';
+  if (editable) {
+    h += '<div class="row ens-actions">' +
+      (scope === "draft" ? '<button class="btn btn-sm" data-action="camino-draft-add">➕ Agregar factor</button>'
+        : '<button class="btn btn-sm" data-action="camino-add-factor" data-id="' + esc(c.id) + '">➕ Agregar factor</button>' +
+          '<button class="btn btn-sm btn-primary" data-action="camino-save-factors" data-id="' + esc(c.id) + '">💾 Guardar y recalcular</button>') +
+      '</div>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function camScoreHtml(score) {
+  return '<div class="cam-formula">' + esc(formulaText(score)) + '</div>';
+}
+
+function camLogHtml(c) {
+  let h = "";
+  for (const e of c.log || []) {
+    if (e.kind === "factors") continue;
+    if (e.kind === "start") h += '<div class="cam-step start"><div class="cam-tag">📍 Inicio</div><div class="ens-text">' + esc(e.text) + '</div></div>';
+    else if (e.kind === "advance") h += '<div class="cam-step adv"><div class="cam-tag">➡️ Paso ' + e.n + ' · avanzó</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>';
+    else if (e.kind === "blocked") h += '<div class="cam-step blocked"><div class="cam-tag">🚧 Se atoró · ya no pudo pasar</div><div class="ens-text">' + esc(e.text) + '</div></div>';
+    else if (e.kind === "back") h += '<div class="cam-step back"><div class="cam-tag">↩️ Se regresó a ' + (e.n === 0 ? "Inicio" : "Paso " + e.n) + '</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + '</div>';
+    else if (e.kind === "variants") {
+      h += '<div class="cam-step vars"><div class="cam-tag">🔀 3 variantes desde ' + (e.n === 0 ? "Inicio" : "Paso " + e.n) + '</div>';
+      (e.variants || []).forEach((v, k) => {
+        const chosen = e.chosen === k + 1;
+        h += '<div class="cam-var' + (chosen ? " chosen" : "") + '"><div class="cam-var-head">' + (chosen ? "✅ " : "") + (k + 1) + ") " + (v.ok ? "👍 deja seguir" : "❌ no deja seguir") + (chosen ? " · ESCOGIDA" : "") + '</div>' +
+          '<div class="ens-text">' + esc(v.text) + '</div>' + (v.why ? '<div class="cam-why">' + esc(v.why) + '</div>' : "") + (v.score ? camScoreHtml(v.score) : "") + '</div>';
+      });
+      if (e.why) h += '<div class="cam-why"><b>Por qué:</b> ' + esc(e.why) + '</div>';
+      if (e.bestNow && e.chosen && e.bestNow !== e.chosen) h += '<div class="cam-why">✏️ Con tus números actuales, la más alta que deja seguir sería la ' + e.bestNow + '. El camino se armó con los números de ese momento.</div>';
+      h += '</div>';
+    }
+    else if (e.kind === "pick") h += '<div class="cam-step pick"><div class="cam-tag">✅ Se quedó con la variante ' + e.variant + ' · Paso ' + e.n + '</div><div class="ens-text">' + esc(e.text) + '</div>' + (e.why ? '<div class="cam-why">' + esc(e.why) + '</div>' : "") + (e.score ? camScoreHtml(e.score) : "") + '</div>';
+    else if (e.kind === "goal") h += '<div class="cam-step goal"><div class="cam-tag">🎯 Llegó a la meta</div><div class="ens-text">' + esc(e.text) + '</div></div>';
+    else if (e.kind === "refuse") h += '<div class="cam-step blocked"><div class="cam-tag">🚫 No se puede</div><div class="ens-text">' + esc(e.text) + '</div></div>';
+  }
+  return h;
+}
+
+function camCardHtml(c) {
+  return '<div class="card ens-card"><b class="ens-plan-title">🧭 ' + esc(String(c.meta || "").slice(0, 70)) + (String(c.meta || "").length > 70 ? "…" : "") + '</b>' +
+    '<div class="small muted">' + esc(fmtDate(c.createdAt)) + ' · ' + camStatusLabel(c) + (c.method === "local" ? " · sin IA" : "") + '</div>' +
+    '<div class="row ens-actions"><button class="btn btn-sm btn-primary" data-action="camino-open" data-id="' + esc(c.id) + '">👀 Ver</button>' +
+    '<button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
+    '<button class="btn btn-sm" data-action="camino-share" data-id="' + esc(c.id) + '">📤 Compartir</button>' +
+    '<button class="btn btn-sm btn-danger" data-action="camino-del" data-id="' + esc(c.id) + '">🗑️</button></div></div>';
+}
+
+function caminoSheetHtml() {
+  const list = ensureCaminos(state).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const cur = caminoCurrentId ? getCamino(state, caminoCurrentId) : null;
+  let body = "";
+  if (!cur) {
+    const noKeys = caminoHasKeys() ? "" : '<div class="ens-nokeys">🔑 No tienes llaves puestas. El camino será una plantilla marcada <b>(sin IA)</b>, pero sí puedes poner tus factores y la fórmula se calcula aquí mismo.</div>';
+    body += '<div class="card cam-hero"><h3 style="margin:0 0 6px">🧭 El Camino</h3>' +
+      '<p class="small muted" style="margin:0 0 8px">Pon tu meta y en qué punto estás, de cualquier tema. La sala arma el camino paso a paso. Si se atora, se regresa al último punto que sí funcionó, saca 3 variantes, se queda con la que deja seguir y tiene más probabilidad, y sigue hasta la meta.</p>' +
+      noKeys +
+      '<label class="cam-label">🎯 Meta</label><textarea id="camino-meta" class="text-input ens-input" rows="2" maxlength="800" placeholder="Ej. Sacar mi rola y que la escuche gente">' + esc(caminoDraft.meta) + '</textarea>' +
+      '<label class="cam-label">📍 ¿En qué punto estás?</label><textarea id="camino-punto" class="text-input ens-input" rows="2" maxlength="800" placeholder="Ej. Tengo la letra pero no tengo beat">' + esc(caminoDraft.punto) + '</textarea>' +
+      '<label class="cam-label">🗒️ Contexto (opcional)</label><textarea id="camino-contexto" class="text-input ens-input" rows="2" maxlength="800" placeholder="Algo que ayude: tiempo, dinero, con quién...">' + esc(caminoDraft.contexto) + '</textarea>' +
+      '<details class="cam-draft-factors"><summary>⚖️ Factores (opcional: si los dejas vacíos, se proponen solos)</summary>' +
+      camFactorsHtml({ factors: caminoDraft.factors, factorsSource: "tuyo" }, "draft", true) + '</details>' +
+      '<button class="btn btn-primary btn-full" data-action="camino-start" ' + (caminoBusy ? "disabled" : "") + '>🧭 Armar camino</button></div>';
+    body += '<h3 class="ens-list-title">📚 Caminos guardados (' + list.length + ')</h3>';
+    body += list.length ? list.map(camCardHtml).join("") : '<div class="card"><div class="small muted">Todavía no hay caminos.</div></div>';
+  } else {
+    const c = cur;
+    const running = caminoBusy && caminoRunningId === c.id;
+    body += '<div class="card cam-hero"><div class="row between"><h3 style="margin:0">🧭 Camino</h3><button class="btn btn-sm" data-action="camino-new">➕ Nuevo</button></div>' +
+      '<div class="ens-plan"><b>🎯 Meta:</b><div class="ens-text">' + esc(c.meta) + '</div></div>' +
+      '<div class="ens-plan"><b>📍 Punto actual:</b><div class="ens-text">' + esc(c.punto) + '</div></div>' +
+      (c.contexto ? '<div class="ens-plan"><b>🗒️ Contexto:</b><div class="ens-text">' + esc(c.contexto) + '</div></div>' : "") +
+      (c.method === "local" ? '<div class="ens-nokeys">🔑 Este camino es <b>(sin IA)</b>: es una plantilla de ejemplo, no razonó sobre tu meta. La fórmula de abajo sí se calcula con tus factores.</div>' : "") +
+      '<div class="small muted" style="margin-top:6px">' + camStatusLabel(c) + ' · Avances ' + c.advances + '/' + MAX_ADVANCES + ' · Regresos ' + c.backtracks + '/' + MAX_BACKTRACKS + '</div>' +
+      (running ? '<button class="btn btn-danger btn-full" data-action="camino-stop">⏹ Detener</button>' : "") + '</div>';
+    if ((c.factors || []).length) body += camFactorsHtml(c, "saved", !running);
+    body += '<div class="card ens-stage"><b>🛤️ Ruta</b>' + camLogHtml(c) + (running ? '<div class="ens-status">⏳ ' + esc(caminoStatus || "Armando el camino…") + '</div>' : "") + '</div>';
+    if (!running && c.status !== "rechazado") {
+      const pp = c.pathProb || pathProbability(c);
+      body += '<div class="card cam-best"><h3 style="margin:0 0 6px">🏁 Mejor camino</h3>' +
+        bestPathLines(c).map((x) => '<div class="ens-text">' + esc(x) + '</div>').join("") +
+        (c.result ? '<div class="ens-plan"><b>Resultado:</b><div class="ens-text">' + esc(c.result) + '</div></div>' : "") +
+        (c.note ? '<div class="cam-why">' + esc(c.note) + '</div>' : "") +
+        '<div class="cam-prob"><b>🎲 Probabilidad del camino</b><div class="cam-formula">' + esc(pp.text) + '</div>' +
+        '<div class="small muted">Cada paso: P = Σ(peso × chance) / Σ(peso). El camino multiplica las P de los pasos que quedaron.</div>' +
+        '<div class="cam-label-prob">' + esc(PROB_LABEL) + '</div></div>' +
+        '<div class="row ens-actions"><button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
+        '<button class="btn btn-sm" data-action="camino-share" data-id="' + esc(c.id) + '">📤 Compartir</button>' +
+        '<button class="btn btn-sm btn-danger" data-action="camino-del" data-id="' + esc(c.id) + '">🗑️ Borrar</button></div></div>';
+    }
+  }
+  return sheetShell("🧭 El Camino", null, body);
+}
+
+async function startCamino() {
+  if (caminoBusy) return;
+  captureCaminoDrafts();
+  const meta = String(caminoDraft.meta || "").trim();
+  const punto = String(caminoDraft.punto || "").trim();
+  if (meta.length < 3) { toast("Escribe tu meta.", "bad"); return; }
+  if (punto.length < 3) { toast("Escribe en qué punto estás.", "bad"); return; }
+  const c = newCamino(meta, punto, caminoDraft.contexto);
+  const draftF = (caminoDraft.factors || []).filter((f) => f && f.name);
+  if (draftF.length) { c.factors = draftF.map((f) => ({ ...f, source: "tuyo" })); c.factorsSource = "tuyo"; }
+  const local = localRefusal(meta, punto, caminoDraft.contexto);
+  ensureCaminos(state).unshift(c);
+  if (state.caminos.length > 40) state.caminos = state.caminos.slice(0, 40);
+  caminoCurrentId = c.id;
+  caminoRunningId = c.id;
+  caminoDraft = { meta: "", punto: "", contexto: "", factors: [] };
+  persist();
+  if (local) {
+    c.log.push({ kind: "refuse", text: local });
+    c.status = "rechazado"; c.note = local; c.finishedAt = Date.now();
+    caminoRunningId = null;
+    persist(); renderSheet();
+    return;
+  }
+  caminoBusy = true;
+  caminoAbort = new AbortController();
+  caminoStatus = "⚖️ Buscando los factores que importan…";
+  renderSheet();
+  try {
+    await runCamino(c, {
+      signal: caminoAbort.signal,
+      onUpdate: () => {
+        caminoStatus = "🧭 Armando el camino… (avances " + c.advances + "/" + MAX_ADVANCES + ", regresos " + c.backtracks + "/" + MAX_BACKTRACKS + ")";
+        persist();
+        if (sheetKind === "camino") renderSheet();
+      }
+    });
+  } catch {
+    c.status = "error";
+    c.note = "Algo falló al armar el camino.";
+  } finally {
+    caminoBusy = false;
+    caminoRunningId = null;
+    caminoAbort = null;
+    persist();
+    if (sheetKind === "camino") renderSheet();
+    if (c.status === "llegado") toast("🎯 El camino llegó a la meta.", "ok");
+  }
+}
+
+function saveCaminoFactors(id) {
+  const c = getCamino(state, id);
+  if (!c || caminoBusy) return;
+  const fs = readCaminoFactorInputs("saved");
+  if (!fs) return;
+  if (!fs.length) { toast("Deja al menos un factor.", "bad"); return; }
+  const old = c.factors || [];
+  // Si cambió la chance de un factor, se aplica a ese factor en todos los pasos y variantes.
+  const changed = [];
+  fs.forEach((f, i) => { if (old[i] && Math.abs(clampChance(old[i].chance) - f.chance) > 1e-9) changed.push([i, f.chance]); });
+  const apply = (arr) => { if (!Array.isArray(arr)) return arr; for (const [i, ch] of changed) if (i < arr.length) arr[i] = ch; return arr; };
+  // Si se agregaron factores, se rellenan con su chance.
+  const fixLen = (arr) => { const a = Array.isArray(arr) ? arr.slice(0, fs.length) : []; while (a.length < fs.length) a.push(clampChance(fs[a.length].chance)); return a; };
+  c.factors = fs.map((f, i) => ({ ...f, source: old[i] && old[i].name === f.name ? old[i].source : "tuyo" }));
+  for (const n of c.nodes || []) if (n.chances) n.chances = fixLen(apply(n.chances));
+  for (const e of c.log || []) {
+    if (e.chances) e.chances = fixLen(apply(e.chances));
+    for (const v of e.variants || []) if (v.chances) v.chances = fixLen(apply(v.chances));
+  }
+  recalcCamino(c);
+  persist();
+  renderSheet();
+  toast("🧮 Recalculado con tus números.", "ok");
+}
 
 /* ---------------- 🎭 El Ensayo (v4.5) ---------------- */
 function openEnsayo() {
@@ -1256,6 +1484,7 @@ function renderSheet() {
   else if (sheetKind === "rooms") el.innerHTML = roomsSheetHtml();
   else if (sheetKind === "evo") el.innerHTML = evoSheetHtml();
   else if (sheetKind === "ensayo") { captureEnsayoDrafts(); el.innerHTML = ensayoSheetHtml(); }
+  else if (sheetKind === "camino") { captureCaminoDrafts(); el.innerHTML = caminoSheetHtml(); }
   const body = el.querySelector(".sheet-body");
   if (body) body.scrollTop = scroll;
   const bf = $("#backup-file");
@@ -1387,7 +1616,7 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.5</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.6</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -1787,6 +2016,17 @@ document.addEventListener("click", (e) => {
     case "open-pizarra": openSheet("pizarra", btn.dataset.tab || (sheetTab === "semillas" ? "semillas" : "pizarra")); break;
     case "open-rooms": openSheet("rooms"); break;
     case "open-ensayo": openEnsayo(); break;
+    case "open-camino": openCamino(); break;
+    case "camino-start": startCamino(); break;
+    case "camino-stop": if (caminoAbort) { caminoAbort.abort(); toast("⏹ Deteniendo el camino…"); } break;
+    case "camino-new": caminoCurrentId = null; renderSheet(); break;
+    case "camino-open": caminoCurrentId = btn.dataset.id; renderSheet(); break;
+    case "camino-draft-add": { captureCaminoDrafts(); caminoDraft.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); renderSheet(); const d = document.querySelector(".cam-draft-factors"); if (d) d.open = true; break; }
+    case "camino-add-factor": { const c = getCamino(state, btn.dataset.id); if (!c || caminoBusy) break; const fs = readCaminoFactorInputs("saved"); if (fs) c.factors = fs; c.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); persist(); renderSheet(); break; }
+    case "camino-save-factors": saveCaminoFactors(btn.dataset.id); break;
+    case "camino-copy": { const c = getCamino(state, btn.dataset.id); if (c) copyText(caminoToText(c), "📋 Camino copiado."); break; }
+    case "camino-share": { const c = getCamino(state, btn.dataset.id); if (!c) break; const txt = caminoToText(c); shareText("🧭 El Camino — Sala IA", txt).then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; se copió."); }); break; }
+    case "camino-del": { const c = getCamino(state, btn.dataset.id); if (!c || (caminoBusy && caminoRunningId === c.id)) break; if (!confirm("¿Borrar este camino?")) break; state.caminos = ensureCaminos(state).filter((x) => x.id !== c.id); if (caminoCurrentId === c.id) caminoCurrentId = null; persist(); renderSheet(); toast("🗑️ Camino borrado."); break; }
     case "ensayo-start": startEnsayo(); break;
     case "ensayo-reply": replyEnsayo(); break;
     case "ensayo-finish": finishEnsayo(); break;

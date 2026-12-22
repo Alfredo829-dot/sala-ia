@@ -59,7 +59,7 @@ export function newAgentFrom(data = {}) {
 
 function defaultState() {
   const room = createRoomFromPreset("barrio");
-  return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [], ensayos: [] };
+  return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [], ensayos: [], caminos: [] };
 }
 
 export function loadState() {
@@ -88,6 +88,8 @@ export function loadState() {
     }
     s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
     s.ensayos = Array.isArray(s.ensayos) ? s.ensayos : [];
+    s.caminos = Array.isArray(s.caminos) ? s.caminos : [];
+    for (const c of s.caminos) if (c && c.status === "corriendo") { c.status = "detenido"; c.note = c.note || "Se quedó a medias."; }
     if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
     return s;
   } catch {
@@ -171,6 +173,8 @@ export function importBackup(text) {
   }
   s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
   s.ensayos = Array.isArray(s.ensayos) ? s.ensayos : [];
+    s.caminos = Array.isArray(s.caminos) ? s.caminos : [];
+    for (const c of s.caminos) if (c && c.status === "corriendo") { c.status = "detenido"; c.note = c.note || "Se quedó a medias."; }
   if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
   localStorage.setItem(STATE_KEY, JSON.stringify(s));
   return s;
