@@ -21,6 +21,9 @@ import {
   ensureSeeds, getSeedById, getChainVersions, getSeedChains, findMatchingSeed,
   realMessagesOf, createSeedFromRoom, makePlantedPayload, compareSeeds, seedToText
 } from "./seeds.js";
+import {
+  ENSAYO_ROLES, ensureEnsayos, getEnsayo, hasKeys as ensayoHasKeys, actorReply, closeEnsayo, newEnsayo, ensayoToText
+} from "./ensayo.js";
 
 const state = loadState();
 let deferredInstallPrompt = null;
@@ -30,6 +33,11 @@ let pendingImage = null; // dataURL comprimida
 let seedBusy = false;
 let seedOpenChain = null;
 let seedCompare = null; // { chainId, aId, bId }
+let ensayoBusy = false;
+let ensayoCurrentId = null; // ensayo abierto en la vista
+let ensayoStatus = "";
+let ensayoDraft = "";
+let ensayoReplyDraft = "";
 let lastEmptySuggestId = null;
 
 const loop = {
@@ -98,6 +106,190 @@ function openModal(html) {
 function closeModal() {
   $("#modal").classList.add("hidden");
   $("#modal-backdrop").classList.add("hidden");
+}
+
+
+/* ---------------- 🎭 El Ensayo (v4.5) ---------------- */
+function openEnsayo() {
+  if (loop.status === "running") {
+    toast("La sala está platicando. Toca ⏸ Pausar o ⏹ Detener y luego abre 🎭 El Ensayo.");
+  }
+  openSheet("ensayo");
+}
+
+function captureEnsayoDrafts() {
+  const p = $("#ensayo-plan");
+  if (p) ensayoDraft = p.value;
+  const rp = $("#ensayo-reply-text");
+  if (rp) ensayoReplyDraft = rp.value;
+}
+
+function ensayoTurnHtml(t) {
+  if (t.role === "user") {
+    return `<div class="ens-turn user"><div class="ens-who">🙋 Tú</div><div class="ens-text">${esc(t.text)}</div></div>`;
+  }
+  return `<div class="ens-turn" style="--c:${esc(t.color || "#7c5cff")}"><div class="ens-who">${esc(t.emoji || "🎭")} ${esc(t.name || "Personaje")}</div><div class="ens-text">${esc(t.text)}</div></div>`;
+}
+
+function ensayoCardHtml(e, { open = false } = {}) {
+  const done = e.status === "done";
+  return `<div class="card ens-card">
+    <div class="row between"><b class="ens-plan-title">🎭 ${esc(String(e.plan || "").slice(0, 70))}${String(e.plan || "").length > 70 ? "…" : ""}</b></div>
+    <div class="small muted">${esc(fmtDate(e.createdAt))} · ${done ? "✅ terminado" : "⏳ a medias"}${e.method === "local" ? " · sin IA" : ""}</div>
+    ${open ? "" : `<div class="row ens-actions"><button class="btn btn-sm btn-primary" data-action="ensayo-open" data-id="${esc(e.id)}">👀 Ver</button>
+      <button class="btn btn-sm" data-action="ensayo-copy" data-id="${esc(e.id)}">📋 Copiar</button>
+      <button class="btn btn-sm" data-action="ensayo-share" data-id="${esc(e.id)}">📤 Compartir</button>
+      <button class="btn btn-sm btn-danger" data-action="ensayo-del" data-id="${esc(e.id)}">🗑️</button></div>`}
+  </div>`;
+}
+
+function ensayoSheetHtml() {
+  const list = ensureEnsayos(state).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const cur = ensayoCurrentId ? getEnsayo(state, ensayoCurrentId) : null;
+  const keysOk = ensayoHasKeys();
+  let body = "";
+
+  const noKeysNote = keysOk ? "" : `<div class="ens-nokeys">🔑 No tienes llaves puestas, así que la IA no puede contestar. El ensayo se hará <b>sin IA</b>: respuestas de ejemplo marcadas "(sin IA)". Para que los personajes contesten de verdad, pon tus llaves gratis en ⚙️ Ajustes → 🔑 Llaves.</div>`;
+
+  if (!cur) {
+    const examples = [
+      "Mandarle mensaje a un cliente para ofrecerle edición de fotos de su boda",
+      "Decirle a un cliente mi precio sin que me regatee",
+      "Ofrecer mis servicios de retoque a un fotógrafo"
+    ];
+    body += `<div class="card ens-hero">
+      <h3 style="margin:0 0 6px">🎭 El Ensayo</h3>
+      <p class="small muted" style="margin:0 0 8px">Escribe algo que vas a hacer o decir en la vida real. Tres personajes lo ensayan contigo: 🧐 un cliente exigente, 💸 uno que dice que está caro y 🙌 uno interesado. Al final te digo qué objeciones esperar y una mejor forma de decirlo.</p>
+      ${noKeysNote}
+      <textarea id="ensayo-plan" class="text-input ens-input" rows="4" maxlength="1500" placeholder="Ej. Le voy a mandar a un cliente: Hola, te edito tus fotos de boda por...">${esc(ensayoDraft)}</textarea>
+      <div class="ens-examples">${examples.map((x) => `<button class="chip" data-action="ensayo-example" data-text="${esc(x)}">${esc(x)}</button>`).join("")}</div>
+      <button class="btn btn-primary btn-full" data-action="ensayo-start" ${ensayoBusy ? "disabled" : ""}>${ensayoBusy ? "⏳ Ensayando…" : "🎭 Empezar ensayo"}</button>
+    </div>`;
+    body += `<h3 class="ens-list-title">📚 Ensayos guardados (${list.length})</h3>`;
+    body += list.length ? list.map((e) => ensayoCardHtml(e)).join("") : `<div class="card"><div class="small muted">Todavía no hay ensayos. Escribe algo arriba y toca 🎭 Empezar ensayo.</div></div>`;
+  } else {
+    const e = cur;
+    const done = e.status === "done";
+    body += `<div class="card ens-hero">
+      <div class="row between"><h3 style="margin:0">🎭 Ensayo</h3><button class="btn btn-sm" data-action="ensayo-new">➕ Nuevo</button></div>
+      <div class="ens-plan"><b>✍️ Lo que vas a hacer o decir:</b><div class="ens-text">${esc(e.plan)}</div></div>
+      ${e.method === "local" ? `<div class="ens-nokeys">🔑 Este ensayo tiene partes <b>sin IA</b> (no había llaves o la IA no respondió). Las respuestas marcadas "(sin IA)" son ejemplos generales.</div>` : ""}
+    </div>`;
+    body += `<div class="card ens-stage">
+      ${(e.turns || []).map(ensayoTurnHtml).join("") || `<div class="small muted">Los personajes van a contestar aquí.</div>`}
+      ${ensayoBusy ? `<div class="ens-status">⏳ ${esc(ensayoStatus || "Ensayando…")}</div>` : ""}
+    </div>`;
+    if (!done) {
+      body += `<div class="card">
+        <b>🙋 ¿Qué les contestas? (opcional)</b>
+        <textarea id="ensayo-reply-text" class="text-input ens-input" rows="3" maxlength="800" placeholder="Escribe cómo les responderías..." ${ensayoBusy ? "disabled" : ""}>${esc(ensayoReplyDraft)}</textarea>
+        <button class="btn btn-full" data-action="ensayo-reply" ${ensayoBusy ? "disabled" : ""}>🙋 Contestar y seguir ensayo</button>
+        <button class="btn btn-primary btn-full" data-action="ensayo-finish" ${ensayoBusy || !(e.turns || []).length ? "disabled" : ""}>🏁 Terminar y ver resultado</button>
+      </div>`;
+    } else {
+      body += `<div class="card ens-result">
+        <h3 style="margin:0 0 6px">⚠️ Objeciones que debes esperar</h3>
+        ${(e.objeciones || []).length ? `<ul class="ens-obj">${e.objeciones.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="small muted">Sin objeciones anotadas.</div>`}
+        <div class="row ens-actions"><button class="btn btn-sm" data-action="ensayo-copy" data-id="${esc(e.id)}" data-piece="obj">📋 Copiar objeciones</button></div>
+      </div>
+      <div class="card ens-result better">
+        <h3 style="margin:0 0 6px">✨ Una mejor forma de decirlo o hacerlo</h3>
+        <div class="ens-text">${esc(e.mejorForma || "")}</div>
+        <div class="row ens-actions">
+          <button class="btn btn-sm btn-primary" data-action="ensayo-copy" data-id="${esc(e.id)}" data-piece="mejor">📋 Copiar</button>
+          <button class="btn btn-sm" data-action="ensayo-share" data-id="${esc(e.id)}" data-piece="mejor">📤 Compartir</button>
+        </div>
+      </div>
+      <div class="card"><div class="row ens-actions">
+        <button class="btn btn-sm" data-action="ensayo-copy" data-id="${esc(e.id)}">📋 Copiar todo</button>
+        <button class="btn btn-sm" data-action="ensayo-share" data-id="${esc(e.id)}">📤 Compartir todo</button>
+        <button class="btn btn-sm btn-danger" data-action="ensayo-del" data-id="${esc(e.id)}">🗑️ Borrar</button>
+      </div></div>`;
+    }
+  }
+  return sheetShell("🎭 El Ensayo", null, body);
+}
+
+async function runEnsayoRound(e) {
+  for (const role of ENSAYO_ROLES) {
+    ensayoStatus = `${role.emoji} ${role.name} está contestando…`;
+    if (sheetKind === "ensayo") renderSheet();
+    const res = await actorReply(e, role);
+    if (res.method === "local") e.method = "local";
+    e.turns.push({ role: "actor", key: role.key, name: role.name, emoji: role.emoji, color: role.color, text: res.text, at: Date.now() });
+    persist();
+    if (sheetKind === "ensayo") renderSheet();
+  }
+}
+
+async function startEnsayo() {
+  if (ensayoBusy) return;
+  captureEnsayoDrafts();
+  const plan = String(ensayoDraft || "").trim();
+  if (plan.length < 5) { toast("Escribe qué vas a hacer o decir (mínimo unas palabras).", "bad"); return; }
+  if (!ensayoHasKeys()) toast("🔑 Sin llaves: el ensayo será sin IA, con respuestas de ejemplo.");
+  const e = newEnsayo(plan);
+  ensureEnsayos(state).unshift(e);
+  if (state.ensayos.length > 60) state.ensayos = state.ensayos.slice(0, 60);
+  ensayoCurrentId = e.id;
+  ensayoDraft = "";
+  ensayoReplyDraft = "";
+  ensayoBusy = true;
+  persist();
+  renderSheet();
+  try {
+    await runEnsayoRound(e);
+  } finally {
+    ensayoBusy = false;
+    ensayoStatus = "";
+    persist();
+    if (sheetKind === "ensayo") renderSheet();
+  }
+}
+
+async function replyEnsayo() {
+  if (ensayoBusy) return;
+  const e = ensayoCurrentId ? getEnsayo(state, ensayoCurrentId) : null;
+  if (!e || e.status === "done") return;
+  captureEnsayoDrafts();
+  const txt = String(ensayoReplyDraft || "").trim();
+  if (!txt) { toast("Escribe tu respuesta o toca 🏁 Terminar.", "bad"); return; }
+  e.turns.push({ role: "user", text: txt, at: Date.now() });
+  ensayoReplyDraft = "";
+  ensayoBusy = true;
+  persist();
+  renderSheet();
+  try {
+    await runEnsayoRound(e);
+  } finally {
+    ensayoBusy = false;
+    ensayoStatus = "";
+    persist();
+    if (sheetKind === "ensayo") renderSheet();
+  }
+}
+
+async function finishEnsayo() {
+  if (ensayoBusy) return;
+  const e = ensayoCurrentId ? getEnsayo(state, ensayoCurrentId) : null;
+  if (!e) return;
+  ensayoBusy = true;
+  ensayoStatus = "🏁 Sacando objeciones y una mejor forma…";
+  renderSheet();
+  try {
+    const res = await closeEnsayo(e);
+    e.objeciones = res.objeciones || [];
+    e.mejorForma = res.mejorForma || "";
+    if (res.method === "local") e.method = "local";
+    e.status = "done";
+    e.finishedAt = Date.now();
+    persist();
+    toast("🎭 Ensayo guardado.", "ok");
+  } finally {
+    ensayoBusy = false;
+    ensayoStatus = "";
+    if (sheetKind === "ensayo") renderSheet();
+  }
 }
 
 /* ---------------- Encabezado ---------------- */
@@ -1054,6 +1246,7 @@ function renderSheet() {
   else if (sheetKind === "pizarra") el.innerHTML = pizarraSheetHtml();
   else if (sheetKind === "rooms") el.innerHTML = roomsSheetHtml();
   else if (sheetKind === "evo") el.innerHTML = evoSheetHtml();
+  else if (sheetKind === "ensayo") { captureEnsayoDrafts(); el.innerHTML = ensayoSheetHtml(); }
   const body = el.querySelector(".sheet-body");
   if (body) body.scrollTop = scroll;
   const bf = $("#backup-file");
@@ -1185,7 +1378,7 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.4</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.5</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -1584,6 +1777,45 @@ document.addEventListener("click", (e) => {
     case "open-settings": openSheet("settings", btn.dataset.tab || sheetTab || "sala"); break;
     case "open-pizarra": openSheet("pizarra", btn.dataset.tab || (sheetTab === "semillas" ? "semillas" : "pizarra")); break;
     case "open-rooms": openSheet("rooms"); break;
+    case "open-ensayo": openEnsayo(); break;
+    case "ensayo-start": startEnsayo(); break;
+    case "ensayo-reply": replyEnsayo(); break;
+    case "ensayo-finish": finishEnsayo(); break;
+    case "ensayo-new": ensayoCurrentId = null; ensayoDraft = ""; ensayoReplyDraft = ""; renderSheet(); break;
+    case "ensayo-open": ensayoCurrentId = btn.dataset.id; renderSheet(); break;
+    case "ensayo-example": {
+      const ta = $("#ensayo-plan");
+      if (ta) { ta.value = btn.dataset.text || ""; ensayoDraft = ta.value; ta.focus(); }
+      break;
+    }
+    case "ensayo-copy": {
+      const e = getEnsayo(state, btn.dataset.id);
+      if (!e) break;
+      const piece = btn.dataset.piece;
+      if (piece === "mejor") copyText(e.mejorForma || "", "📋 Mejor forma copiada.");
+      else if (piece === "obj") copyText((e.objeciones || []).map((o) => "• " + o).join("\n"), "📋 Objeciones copiadas.");
+      else copyText(ensayoToText(e), "📋 Ensayo copiado.");
+      break;
+    }
+    case "ensayo-share": {
+      const e = getEnsayo(state, btn.dataset.id);
+      if (!e) break;
+      const txt = btn.dataset.piece === "mejor" ? (e.mejorForma || "") : ensayoToText(e);
+      shareText("🎭 El Ensayo — Sala IA", txt)
+        .then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; se copió."); });
+      break;
+    }
+    case "ensayo-del": {
+      const e = getEnsayo(state, btn.dataset.id);
+      if (!e || ensayoBusy) break;
+      if (!confirm("¿Borrar este ensayo?")) break;
+      state.ensayos = ensureEnsayos(state).filter((x) => x.id !== e.id);
+      if (ensayoCurrentId === e.id) ensayoCurrentId = null;
+      persist();
+      renderSheet();
+      toast("🗑️ Ensayo borrado.");
+      break;
+    }
     case "open-evo": openSheet("evo", ["estado", "memoria", "exper", "rend"].includes(sheetTab) ? sheetTab : "estado"); break;
     case "evo-apply": { const p = applyProposal(btn.dataset.id, r); persist(); renderSheet(); toast(p ? "✅ Evolución aplicada (se guardó versión)." : "Ya no está pendiente."); break; }
     case "evo-discard": discardProposal(btn.dataset.id); renderSheet(); break;

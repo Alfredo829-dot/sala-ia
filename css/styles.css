@@ -460,3 +460,42 @@ body.kb-open .dock { padding-bottom: 8px; }
 .seed-pill { font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
 .seed-pill.changed { background: rgba(124, 92, 255, .2); color: #d8b4fe; }
 .seed-pill.same { background: rgba(255, 255, 255, .08); color: var(--muted); }
+
+/* 🎭 El Ensayo (v4.5) */
+.ensayo-dock-btn {
+  display: block; width: 100%; margin-bottom: 6px; padding: 8px 10px; border-radius: 12px;
+  border: 1px solid rgba(236, 72, 153, .45); background: linear-gradient(135deg, rgba(236, 72, 153, .22), rgba(124, 92, 255, .22));
+  color: var(--text); font-weight: 800; font-size: 14px; text-align: center;
+}
+.ens-hero { border-color: rgba(236, 72, 153, .4); }
+.ens-input { width: 100%; box-sizing: border-box; resize: vertical; margin: 6px 0 8px; font-size: 16px; line-height: 1.45; }
+.ens-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ens-examples button {
+  background: var(--surface2); border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px;
+  color: var(--muted); font-size: 12.5px; text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.ens-nokeys {
+  margin: 6px 0 8px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; line-height: 1.45;
+  background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .4); overflow-wrap: anywhere;
+}
+.ens-plan { margin-top: 8px; font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.ens-plan b { display: block; font-size: 13px; color: var(--muted); margin-bottom: 2px; }
+.ens-stage { display: flex; flex-direction: column; gap: 8px; }
+.ens-turn {
+  width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 14px;
+  background: var(--surface2); border: 1px solid var(--line); border-left: 3px solid var(--c, var(--accent));
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.ens-turn.user { --c: #22d3ee; background: #0e1f2b; }
+.ens-who { font-weight: 800; font-size: 14px; color: var(--c, var(--text)); margin-bottom: 3px; }
+.ens-turn.user .ens-who { color: #67e8f9; }
+.ens-text { white-space: pre-wrap; font-size: 15.5px; line-height: 1.55; overflow: visible; max-height: none; overflow-wrap: anywhere; }
+.ens-status { font-size: 14px; color: var(--muted); padding: 4px 2px; }
+.ens-result { width: 100%; box-sizing: border-box; }
+.ens-result.better { border-color: rgba(34, 197, 94, .45); }
+.ens-obj { margin: 4px 0 6px; padding-left: 20px; font-size: 15px; line-height: 1.5; }
+.ens-obj li { margin-bottom: 5px; overflow-wrap: anywhere; }
+.ens-actions { margin-top: 8px; flex-wrap: wrap; gap: 6px; }
+.ens-card { width: 100%; box-sizing: border-box; }
+.ens-plan-title { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.ens-list-title { margin: 12px 2px 8px; font-size: 15px; }

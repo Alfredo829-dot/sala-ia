@@ -59,7 +59,7 @@ export function newAgentFrom(data = {}) {
 
 function defaultState() {
   const room = createRoomFromPreset("barrio");
-  return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [] };
+  return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [], ensayos: [] };
 }
 
 export function loadState() {
@@ -87,6 +87,7 @@ export function loadState() {
       r.taskSeq = Math.max(Number(r.taskSeq) || 0, ...r.tasks.map((t) => Number(t.n) || 0));
     }
     s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
+    s.ensayos = Array.isArray(s.ensayos) ? s.ensayos : [];
     if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
     return s;
   } catch {
@@ -169,6 +170,7 @@ export function importBackup(text) {
     r.plantedSeed = r.plantedSeed && typeof r.plantedSeed === "object" ? r.plantedSeed : null;
   }
   s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
+  s.ensayos = Array.isArray(s.ensayos) ? s.ensayos : [];
   if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
   localStorage.setItem(STATE_KEY, JSON.stringify(s));
   return s;
