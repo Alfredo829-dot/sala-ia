@@ -17,12 +17,20 @@ import {
   openViewer, compressWithLib, snapshotImages, backupImagesToIdb, restoreImagesFromIdb, pruneIdbImages, idbImageStats,
   searchHistory, renderMarkdownSafe, shareText, shareFile
 } from "./extras.js";
+import {
+  ensureSeeds, getSeedById, getChainVersions, getSeedChains, findMatchingSeed,
+  realMessagesOf, createSeedFromRoom, makePlantedPayload, compareSeeds, seedToText
+} from "./seeds.js";
 
 const state = loadState();
 let deferredInstallPrompt = null;
 let sheetKind = null; // settings | pizarra | rooms
 let sheetTab = "sala";
 let pendingImage = null; // dataURL comprimida
+let seedBusy = false;
+let seedOpenChain = null;
+let seedCompare = null; // { chainId, aId, bId }
+let lastEmptySuggestId = null;
 
 const loop = {
   status: "idle", // idle | running | paused
@@ -178,6 +186,15 @@ function contributionsHtml(m) {
 }
 
 function messageHtml(r, m) {
+  if (m.role === "system" && m.seedBanner) {
+    const sb = m.seedBanner;
+    return `<div class="msg seed-banner">
+      <div class="seed-banner-head"><b>🌱 Semilla v${esc(sb.version || 1)} plantada</b><span>Continúa desde el desacuerdo, sin repetir</span></div>
+      ${sb.resumen ? `<div class="seed-line"><b>📍 Dónde se quedó:</b> ${esc(sb.resumen)}</div>` : ""}
+      ${sb.desacuerdo ? `<div class="seed-line"><b>⚡ Desacuerdo abierto:</b> ${esc(sb.desacuerdo)}</div>` : ""}
+      ${sb.preguntaClave ? `<div class="seed-line"><b>❓ Pregunta clave:</b> ${esc(sb.preguntaClave)}</div>` : ""}
+    </div>`;
+  }
   if (m.role === "system") return `<div class="msg system">${esc(m.text)}</div>`;
   if (m.role === "user") {
     const img = m.image
@@ -202,7 +219,13 @@ function typingHtml() {
 
 function emptyHtml() {
   const keys = countConfiguredKeys();
-  return `<div class="empty"><span class="big">💬</span><b>Escribe un tema arriba</b> y toca <b>▶ Iniciar</b>.<br>Los agentes platican hasta que tú toques <b>⏹ Detener</b>.<br>Con 📷 les mandas una foto y todos la ven.
+  const r = room();
+  const match = !r.plantedSeed && r.topic && r.topic.trim().length >= 3 ? findMatchingSeed(state, r.topic) : null;
+  lastEmptySuggestId = match ? match.id : null;
+  const suggestHtml = match
+    ? `<div class="seed-suggest"><div><b>🌱 Tienes una semilla de este tema (v${esc(match.version || 1)})</b><div class="small muted">${esc(match.topic)}</div></div><button class="btn btn-sm btn-primary" data-action="plant-here" data-id="${esc(match.id)}">🌱 Plantar aquí</button></div>`
+    : "";
+  return `<div class="empty">${suggestHtml}<span class="big">💬</span><b>Escribe un tema arriba</b> y toca <b>▶ Iniciar</b>.<br>Los agentes platican hasta que tú toques <b>⏹ Detener</b>.<br>Con 📷 les mandas una foto y todos la ven.
     ${keys.total === 0 ? `<br><br><button class="btn btn-primary" data-action="open-settings" data-tab="llaves">🔑 Pega tus llaves gratis</button>` : ""}
     <div class="starter-chips">${STARTER_TOPICS.slice(0, 6).map((t) => `<button data-action="pick-topic" data-topic="${esc(t)}">${esc(t)}</button>`).join("")}</div></div>`;
 }
@@ -339,7 +362,15 @@ function initDock() {
     }
   });
   const topic = $("#topic-input");
-  topic.addEventListener("input", () => { room().topic = topic.value; });
+  topic.addEventListener("input", () => {
+    const r = room();
+    r.topic = topic.value;
+    if (!r.messages.length && !loop.thinking && !r.plantedSeed) {
+      const m = r.topic.trim().length >= 3 ? findMatchingSeed(state, r.topic) : null;
+      const mid = m ? m.id : null;
+      if (mid !== lastEmptySuggestId) $("#messages").innerHTML = messagesHtml(r);
+    }
+  });
   topic.addEventListener("change", () => { room().topic = topic.value.trim(); persist(); });
   topic.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -522,8 +553,73 @@ function resumeLoop() {
   startLoop();
 }
 
-function stopLoop(reason = "⏹ Detenido por ti") {
+async function runSeedExtraction(targetRoom, { force = false, silent = false } = {}) {
+  if (seedBusy) return null;
+  if (realMessagesOf(targetRoom).length < 2) {
+    if (!silent) toast("Hace falta al menos 2 mensajes reales para crear una semilla.", "bad");
+    return null;
+  }
+  seedBusy = true;
+  if (sheetKind === "pizarra") renderSheet();
+  try {
+    const res = await createSeedFromRoom(state, targetRoom, { force });
+    if (res && res.ok && res.seed) {
+      persist();
+      if (!res.reused) {
+        toast(`🌱 Semilla v${res.seed.version} guardada (📝 Pizarra → Semillas)`, "ok");
+      } else if (!silent) {
+        toast(`🌱 Ya tenías la Semilla v${res.seed.version} de estos mensajes.`);
+      }
+      return res.seed;
+    }
+    if (!silent && res && res.reason) toast(res.reason, "bad");
+    return null;
+  } catch {
+    if (!silent) toast("No se pudo crear la semilla.", "bad");
+    return null;
+  } finally {
+    seedBusy = false;
+    if (sheetKind === "pizarra") renderSheet();
+  }
+}
+
+function plantSeed(seed, inCurrentRoom = false) {
+  if (!seed) return;
+  const payload = makePlantedPayload(seed);
+  const bannerMsg = {
+    id: uid("m"),
+    role: "system",
+    text: `🌱 Semilla v${seed.version || 1} plantada: ${seed.topic || ""}`,
+    seedBanner: payload,
+    at: Date.now()
+  };
+  if (inCurrentRoom) {
+    const r = room();
+    if (!r.topic || !r.topic.trim()) r.topic = seed.topic || "";
+    r.plantedSeed = payload;
+    r.messages.push(bannerMsg);
+    r.updatedAt = Date.now();
+  } else {
+    const cur = room();
+    const nr = createRoomFromPreset(cur.presetId || "barrio", `${cur.name}`);
+    nr.topic = seed.topic || "";
+    nr.mode = cur.mode || nr.mode;
+    nr.length = cur.length || nr.length;
+    nr.delay = cur.delay || nr.delay;
+    nr.plantedSeed = payload;
+    nr.messages.push(bannerMsg);
+    state.rooms.unshift(nr);
+    switchRoom(nr.id);
+  }
+  persist();
+  closeSheet();
+  refreshAll();
+  toast(`🌱 Semilla v${seed.version || 1} plantada. Toca ▶ Iniciar para seguir desde el desacuerdo.`, "ok");
+}
+
+function stopLoop(reason = "⏹ Detenido por ti", { autoSeed = true } = {}) {
   const wasActive = loop.status !== "idle" || loop.busy;
+  const stoppedRoom = room();
   loop.status = "idle";
   loop.runId++;
   clearTimer();
@@ -534,14 +630,16 @@ function stopLoop(reason = "⏹ Detenido por ti") {
   loop.thinking = null;
   loop.statusText = "";
   if (wasActive && reason) {
-    const r = room();
-    r.messages.push({ id: uid("m"), role: "system", text: reason, at: Date.now() });
+    stoppedRoom.messages.push({ id: uid("m"), role: "system", text: reason, at: Date.now() });
     persist();
   }
   updateTyping();
   rerenderMessages();
   updateControls();
   updateStatus();
+  if (wasActive && autoSeed && realMessagesOf(stoppedRoom).length >= 2) {
+    runSeedExtraction(stoppedRoom, { force: false, silent: true });
+  }
 }
 
 async function stepOnce() {
@@ -971,6 +1069,14 @@ function renderSheet() {
   }
   const st = $("#idb-stats");
   if (st) idbImageStats().then((s) => { const el = $("#idb-stats"); if (s && el) el.textContent = "📷 Fotos guardadas aparte (IndexedDB): " + s.count + " · ~" + s.kb + " KB. Así no se borran si falta espacio."; }).catch(() => {});
+  const cmpA = $("#seed-cmp-a");
+  const cmpB = $("#seed-cmp-b");
+  if (cmpA && seedCompare) {
+    cmpA.addEventListener("change", () => { seedCompare.aId = cmpA.value; renderSheet(); });
+  }
+  if (cmpB && seedCompare) {
+    cmpB.addEventListener("change", () => { seedCompare.bId = cmpB.value; renderSheet(); });
+  }
 }
 
 function settingsSheetHtml() {
@@ -1079,12 +1185,109 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.3</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.4</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
+}
+
+function seedCompareCardHtml() {
+  if (!seedCompare) return "";
+  const vers = getChainVersions(state, seedCompare.chainId);
+  const pool = vers.length >= 2 ? vers : ensureSeeds(state);
+  if (pool.length < 2) return "";
+  const seedA = pool.find((s) => s.id === seedCompare.aId) || pool[0];
+  const seedB = pool.find((s) => s.id === seedCompare.bId) || pool[pool.length - 1];
+  const rows = compareSeeds(seedA, seedB);
+  const opt = (s, sel) => `<option value="${esc(s.id)}" ${s.id === sel.id ? "selected" : ""}>v${esc(s.version || 1)} · ${esc(fmtDate(s.createdAt))}</option>`;
+  return `<div class="card seed-cmp-card">
+    <div class="row between"><h3 style="margin:0">⚖️ Comparar versiones</h3><button class="btn btn-sm" data-action="seed-cmp-close">✕ Cerrar</button></div>
+    <div class="small muted" style="margin:4px 0 8px">${esc(seedB.topic || seedA.topic || "")}</div>
+    <div class="seed-cmp-pickers">
+      <label class="small">Antes<select id="seed-cmp-a" class="text-input">${pool.map((s) => opt(s, seedA)).join("")}</select></label>
+      <label class="small">Después<select id="seed-cmp-b" class="text-input">${pool.map((s) => opt(s, seedB)).join("")}</select></label>
+    </div>
+    ${rows.map((row) => `<div class="seed-cmp-row">
+      <div class="row between"><b>${esc(row.label)}</b><span class="seed-pill ${row.changed ? "changed" : "same"}">${row.changed ? "🔄 Cambió" : "= Igual"}</span></div>
+      <div class="seed-cmp-val"><span class="seed-vtag">v${esc(seedA.version || 1)}</span> ${esc(row.a || "—")}</div>
+      <div class="seed-cmp-val after"><span class="seed-vtag">v${esc(seedB.version || 1)}</span> ${esc(row.b || "—")}</div>
+    </div>`).join("")}
+    ${seedB.cambios ? `<div class="seed-diff-box"><b>🔄 Resumen de cambios (v${esc(seedB.version || 1)}):</b> ${esc(seedB.cambios)}</div>` : ""}
+  </div>`;
+}
+
+function semillasTabHtml() {
+  const r = room();
+  const chains = getSeedChains(state);
+  const realCount = realMessagesOf(r).length;
+  const match = findMatchingSeed(state, r.topic || r.name, r.plantedSeed || null);
+  const btnLabel = seedBusy
+    ? "⏳ Destilando semilla…"
+    : match
+      ? `🌱 Evolucionar semilla → v${(match.version || 1) + 1}`
+      : "🌱 Crear semilla de esta sala";
+
+  const topCard = `<div class="card seed-hero">
+    <div class="row between"><h3 style="margin:0">🌱 La Semilla</h3><span class="small muted">${ensureSeeds(state).length} guardada${ensureSeeds(state).length === 1 ? "" : "s"}</span></div>
+    <p class="small muted" style="margin:6px 0 8px">Destila lo que realmente se dijo en una conversación (sin inventar datos) para seguir creciendo la idea entre sesiones sin repetir lo mismo.</p>
+    ${r.plantedSeed ? `<div class="seed-active-tag">🌱 Esta sala continúa desde <b>v${esc(r.plantedSeed.version || 1)}</b> (${esc(r.plantedSeed.topic || "semilla")})</div>` : ""}
+    <button class="btn btn-primary btn-full" data-action="seed-create" ${seedBusy || realCount < 2 ? "disabled" : ""}>${esc(btnLabel)}</button>
+    ${realCount < 2 ? `<span class="help">Platica al menos 2 mensajes en la sala para sacar semilla. También se guarda sola al tocar ⏹ Detener.</span>` : `<span class="help">Se actualiza sola cuando tocas ⏹ Detener, o cuando quieras aquí.</span>`}
+  </div>`;
+
+  const listHtml = chains.length
+    ? chains.map((ch) => {
+        const s = ch.latest;
+        const nVers = ch.versions.length;
+        const expanded = seedOpenChain === ch.chainId;
+        const prevV = Math.max(1, (s.version || 2) - 1);
+        return `<div class="card seed-card">
+          <div class="seed-head">
+            <div class="seed-title"><b>${esc(s.topic || "Sin tema")}</b></div>
+            <div class="seed-meta">
+              <span class="seed-vtag">v${esc(s.version || 1)}</span>
+              <span class="small muted">${esc(fmtDate(s.createdAt))} · ${s.method === "llm" ? "✨ IA" : "⚙️ Local"}</span>
+            </div>
+          </div>
+          <div class="seed-field"><b>📍 Dónde se quedó</b><div>${esc(s.resumen || "—")}</div></div>
+          <div class="seed-field"><b>💡 Idea más fuerte</b><div>${esc(s.ideaFuerte || "—")}</div></div>
+          <div class="seed-field"><b>⚡ Desacuerdo abierto</b><div>${esc(s.desacuerdo || "—")}</div></div>
+          <div class="seed-field"><b>❓ Pregunta clave</b><div>${esc(s.preguntaClave || "—")}</div></div>
+          <div class="seed-field"><b>📱 Siguiente paso</b><div>${esc(s.siguientePaso || "—")}</div></div>
+          ${s.cambios ? `<div class="seed-diff-box"><b>🔄 Qué cambió desde v${esc(prevV)}:</b> ${esc(s.cambios)}</div>` : ""}
+          <div class="row seed-actions">
+            <button class="btn btn-sm btn-primary" data-action="seed-plant" data-id="${esc(s.id)}">🌱 Plantar</button>
+            ${nVers >= 2 ? `<button class="btn btn-sm" data-action="seed-cmp-open" data-chain="${esc(ch.chainId)}">⚖️ Comparar</button>` : ""}
+            ${nVers >= 2 ? `<button class="btn btn-sm" data-action="seed-toggle-chain" data-chain="${esc(ch.chainId)}">${expanded ? "▲ Ocultar" : "📜 Historial (" + nVers + ")"}</button>` : ""}
+            <button class="btn btn-sm" data-action="seed-copy" data-id="${esc(s.id)}">📋 Copiar</button>
+            <button class="btn btn-sm" data-action="seed-share" data-id="${esc(s.id)}">📤 Compartir</button>
+            <button class="btn btn-sm btn-danger" data-action="seed-del" data-id="${esc(s.id)}">🗑️</button>
+          </div>
+          ${expanded && nVers >= 2 ? `<div class="seed-history">
+            ${[...ch.versions].reverse().map((v) => `<div class="seed-hist-item">
+              <div class="row between"><span><span class="seed-vtag">v${esc(v.version || 1)}</span> ${v.parentId ? `<span class="small muted">viene de v${esc(Math.max(1, (v.version || 2) - 1))}</span>` : `<span class="small muted">origen</span>`}</span><span class="small muted">${esc(fmtDate(v.createdAt))}</span></div>
+              <div class="small" style="margin-top:4px"><b>💡</b> ${esc(v.ideaFuerte || "")}</div>
+              <div class="small" style="margin-top:2px"><b>⚡</b> ${esc(v.desacuerdo || "")}</div>
+              ${v.cambios ? `<div class="small muted" style="margin-top:2px">🔄 ${esc(v.cambios)}</div>` : ""}
+              <div class="row" style="margin-top:6px">
+                <button class="btn btn-sm" data-action="seed-plant" data-id="${esc(v.id)}">🌱 Plantar v${esc(v.version || 1)}</button>
+                <button class="btn btn-sm" data-action="seed-copy" data-id="${esc(v.id)}">📋</button>
+                <button class="btn btn-sm btn-danger" data-action="seed-del" data-id="${esc(v.id)}">🗑️</button>
+              </div>
+            </div>`).join("")}
+          </div>` : ""}
+        </div>`;
+      }).join("")
+    : `<div class="card"><div class="small muted">Todavía no hay semillas. Empieza una plática y toca ⏹ Detener (o el botón de arriba) para crear la primera.</div></div>`;
+
+  return topCard + seedCompareCardHtml() + listHtml;
 }
 
 function pizarraSheetHtml() {
   const r = room();
+  const seedsCount = ensureSeeds(state).length;
+  const tabs = [["pizarra", "📝 Pizarra"], ["semillas", "🌱 Semillas" + (seedsCount ? " (" + seedsCount + ")" : "")]];
+  if (!tabs.some(([k]) => k === sheetTab)) sheetTab = "pizarra";
+  if (sheetTab === "semillas") return sheetShell("📝 Pizarra y Semillas", tabs, semillasTabHtml());
+
   const tally = voteTally(r);
   const total = (r.votes || []).length;
   const notes = [...(r.board || [])].reverse();
@@ -1092,7 +1295,7 @@ function pizarraSheetHtml() {
   const pend = tasks.filter((t) => t.status !== "done").length;
   const delivs = [...(r.deliverables || [])].reverse();
   const draft = ($("#task-input")?.value) || "";
-  return sheetShell("📝 Pizarra", null, `
+  return sheetShell("📝 Pizarra y Semillas", tabs, `
     <div class="card tasks-card"><div class="row between"><h3 style="margin:0">✅ Mis Tareas</h3><span class="small muted">${pend} pendiente${pend === 1 ? "" : "s"} · ${tasks.length - pend} hecha${tasks.length - pend === 1 ? "" : "s"}</span></div>
       <div class="task-add"><textarea id="task-input" class="textarea-input" rows="2" maxlength="1200" placeholder="Escribe una tarea (o varias, una por línea)">${esc(draft)}</textarea>
         <button class="btn btn-primary" data-action="add-task">➕ Agregar</button></div>
@@ -1379,7 +1582,7 @@ document.addEventListener("click", (e) => {
     case "close-modal": closeModal(); break;
     case "close-sheet": closeSheet(); break;
     case "open-settings": openSheet("settings", btn.dataset.tab || sheetTab || "sala"); break;
-    case "open-pizarra": openSheet("pizarra"); break;
+    case "open-pizarra": openSheet("pizarra", btn.dataset.tab || (sheetTab === "semillas" ? "semillas" : "pizarra")); break;
     case "open-rooms": openSheet("rooms"); break;
     case "open-evo": openSheet("evo", ["estado", "memoria", "exper", "rend"].includes(sheetTab) ? sheetTab : "estado"); break;
     case "evo-apply": { const p = applyProposal(btn.dataset.id, r); persist(); renderSheet(); toast(p ? "✅ Evolución aplicada (se guardó versión)." : "Ya no está pendiente."); break; }
@@ -1394,8 +1597,61 @@ document.addEventListener("click", (e) => {
       inp.value = btn.dataset.topic;
       r.topic = inp.value;
       persist();
+      if (!r.messages.length && !loop.thinking) rerenderMessages();
       break;
     }
+    case "seed-create": runSeedExtraction(r, { force: true, silent: false }); break;
+    case "seed-plant": {
+      const s = getSeedById(state, btn.dataset.id);
+      if (s) plantSeed(s, false);
+      break;
+    }
+    case "plant-here": {
+      const s = getSeedById(state, btn.dataset.id);
+      if (s) plantSeed(s, true);
+      break;
+    }
+    case "seed-copy": {
+      const s = getSeedById(state, btn.dataset.id);
+      if (s) copyText(seedToText(s), "📋 Semilla v" + (s.version || 1) + " copiada.");
+      break;
+    }
+    case "seed-share": {
+      const s = getSeedById(state, btn.dataset.id);
+      if (s) {
+        const txt = seedToText(s);
+        shareText("🌱 Semilla v" + (s.version || 1) + " — " + (s.topic || "Sala IA"), txt)
+          .then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; semilla copiada."); });
+      }
+      break;
+    }
+    case "seed-del": {
+      const s = getSeedById(state, btn.dataset.id);
+      if (!s) break;
+      if (!confirm("¿Borrar la Semilla v" + (s.version || 1) + " de \"" + (s.topic || "esta sala") + "\"?")) break;
+      state.seeds = ensureSeeds(state).filter((x) => x.id !== s.id);
+      if (seedCompare && (seedCompare.aId === s.id || seedCompare.bId === s.id)) seedCompare = null;
+      persist();
+      renderSheet();
+      toast("🗑️ Semilla borrada.");
+      break;
+    }
+    case "seed-toggle-chain": {
+      const cid = btn.dataset.chain;
+      seedOpenChain = seedOpenChain === cid ? null : cid;
+      renderSheet();
+      break;
+    }
+    case "seed-cmp-open": {
+      const cid = btn.dataset.chain;
+      const vers = getChainVersions(state, cid);
+      if (vers.length >= 2) {
+        seedCompare = { chainId: cid, aId: vers[vers.length - 2].id, bId: vers[vers.length - 1].id };
+        renderSheet();
+      }
+      break;
+    }
+    case "seed-cmp-close": seedCompare = null; renderSheet(); break;
     case "set-mode": r.mode = btn.dataset.mode; persist(); renderSheet(); break;
     case "set-delay": r.delay = Number(btn.dataset.val) || 3; persist(); renderSheet(); break;
     case "set-length": r.length = btn.dataset.val; persist(); renderSheet(); break;

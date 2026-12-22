@@ -7,6 +7,7 @@ import {
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
 import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { buildPlantedPromptBlock } from "./seeds.js";
 
 const HUMAN_VOICE = [
   "HABLA 100% HUMANA (obligatorio): eres una persona real de México platicando o texteando, NO un asistente ni un bot.",
@@ -233,6 +234,8 @@ export function buildPrompts(room, speaker) {
   const lastContent = lastContentMessage(room);
 
   const parts = [`Tema: "${topic}".`];
+  const plantedBlock = buildPlantedPromptBlock(room.plantedSeed);
+  if (plantedBlock) parts.push(plantedBlock);
   if (room.summary) parts.push("Resumen de lo que se dijo antes (no lo repitas):\n" + room.summary);
   const board = room.board || [];
   if (board.length) {
@@ -248,6 +251,7 @@ export function buildPrompts(room, speaker) {
     if (dt) parts.push(dt);
   }
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
+  else if (room.plantedSeed) parts.push(`Esta sala continúa desde la Semilla v${room.plantedSeed.version || 1}. NO repitas lo ya dicho antes: entra directo al desacuerdo abierto ("${room.plantedSeed.desacuerdo || ""}") y aporta un ángulo nuevo.`);
   else parts.push("La conversación apenas empieza. Abre tú el tema con tu punto de vista y, si quieres, pregúntale algo a otro participante.");
 
   if (imgs.length) {
@@ -267,6 +271,8 @@ export function buildPrompts(room, speaker) {
     cue = "Te toca hablar otra vez. Continúa la conversación aportando algo nuevo.";
   } else if (lastContent) {
     cue = `El último en hablar fue ${lastContent.name}. Respóndele directamente por su nombre, retomando algo concreto que dijo.`;
+  } else if (room.plantedSeed) {
+    cue = `Arranca directo desde el desacuerdo abierto de la Semilla v${room.plantedSeed.version || 1}: "${room.plantedSeed.desacuerdo || ""}". No repitas lo anterior; destraba el punto o ataca la pregunta clave.`;
   } else {
     cue = "Abre la conversación.";
   }
@@ -527,6 +533,8 @@ function hybridContext(room) {
   const lastContent = lastContentMessage(room);
   const imgs = recentImages(room);
   const parts = [`Tema: "${topic}".`];
+  const plantedBlock = buildPlantedPromptBlock(room.plantedSeed);
+  if (plantedBlock) parts.push(plantedBlock);
   if (room.summary) parts.push("Resumen de lo que se dijo antes (no lo repitas):\n" + room.summary);
   const board = room.board || [];
   if (board.length) parts.push("📝 Pizarra compartida:\n" + board.slice(-6).map((n) => `- ${n.text} (${n.by})`).join("\n"));
@@ -539,6 +547,8 @@ function hybridContext(room) {
       : `Alfredo acaba de meter cuchara: "${lastContent.text}". Respóndele primero.`;
   } else if (lastContent) {
     cue = `Lo último que dijo la Mente Híbrida fue: "${String(lastContent.text || "").slice(0, 300)}". Lleva la conversación más lejos con algo nuevo.`;
+  } else if (room.plantedSeed) {
+    cue = `Continúa directo desde el desacuerdo abierto de la Semilla v${room.plantedSeed.version || 1}: "${room.plantedSeed.desacuerdo || ""}". No repitas lo anterior.`;
   } else cue = "La conversación apenas empieza.";
   return { topic, parts, cue, imgs, lastContent };
 }

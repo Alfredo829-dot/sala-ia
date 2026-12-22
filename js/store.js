@@ -45,6 +45,7 @@ export function createRoomFromPreset(presetId, customName = "") {
     tasks: [],
     taskSeq: 0,
     deliverables: [],
+    plantedSeed: null,
     turns: 0,
     rrIndex: 0,
     createdAt: now,
@@ -58,7 +59,7 @@ export function newAgentFrom(data = {}) {
 
 function defaultState() {
   const room = createRoomFromPreset("barrio");
-  return { version: 1, activeRoomId: room.id, rooms: [room] };
+  return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [] };
 }
 
 export function loadState() {
@@ -82,8 +83,10 @@ export function loadState() {
       r.votes = Array.isArray(r.votes) ? r.votes : [];
       r.tasks = Array.isArray(r.tasks) ? r.tasks : [];
       r.deliverables = Array.isArray(r.deliverables) ? r.deliverables : [];
+      r.plantedSeed = r.plantedSeed && typeof r.plantedSeed === "object" ? r.plantedSeed : null;
       r.taskSeq = Math.max(Number(r.taskSeq) || 0, ...r.tasks.map((t) => Number(t.n) || 0));
     }
+    s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
     if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
     return s;
   } catch {
@@ -163,7 +166,9 @@ export function importBackup(text) {
     if (!r.id) r.id = uid("sala");
     r.agents = Array.isArray(r.agents) ? r.agents : [];
     r.messages = Array.isArray(r.messages) ? r.messages : [];
+    r.plantedSeed = r.plantedSeed && typeof r.plantedSeed === "object" ? r.plantedSeed : null;
   }
+  s.seeds = Array.isArray(s.seeds) ? s.seeds : [];
   if (!s.rooms.some((r) => r.id === s.activeRoomId)) s.activeRoomId = s.rooms[0].id;
   localStorage.setItem(STATE_KEY, JSON.stringify(s));
   return s;
