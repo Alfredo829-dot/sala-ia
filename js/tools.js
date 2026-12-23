@@ -626,7 +626,13 @@ export function generatePerchanceImage(prompt, signal = null) {
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0";
     iframe.setAttribute("aria-hidden", "true");
-    const params = new URLSearchParams({ prompt: q + ", casual photo, natural lighting, candid snapshot", resolution: "768x768", format: "json" });
+    const params = new URLSearchParams({
+      prompt: q + ", casual photo, natural lighting, candid snapshot, anatomically correct, correct hands with five fingers, symmetrical face, detailed eyes, sharp focus, high quality",
+      negativePrompt: "deformed, deformation, distorted, bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, mutated, disfigured, ugly, blurry, low quality, distorted face, asymmetrical eyes, crossed eyes, extra arms, extra legs, long neck, cropped, out of frame, duplicate, watermark, text",
+      guidanceScale: "7",
+      resolution: "768x768",
+      format: "json"
+    });
     iframe.src = "https://perchance.org/perchance-ai-api?" + params.toString();
     let done = false;
     const finish = (val) => {
