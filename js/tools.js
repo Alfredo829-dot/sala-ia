@@ -321,7 +321,7 @@ export async function webSearch(query, signal = null) {
 
 /* ---------------- Etiquetas de herramientas en las respuestas ---------------- */
 
-const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO|IMG)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO|IMG|WEB)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
 
 // [[ENTREGABLE: Título | contenido]] — el contenido puede tener varias líneas; termina en ]] o al final del texto
 const ENTREGABLE_RE = /\[\[?\s*ENTREGABLE\s*:\s*([\s\S]*?)(?:\]\]|$)/gi;
@@ -649,4 +649,32 @@ export async function searchImages(query, signal = null, opts = {}) {
 export function findImgTag(text) {
   const m = /\[\[?\s*IMG\s*:\s*([^\]\n]+?)\s*\]?\]/i.exec(String(text || ""));
   return m ? m[1].trim() : null;
+}
+
+export function findWebTag(text) {
+  const m = /\[\[?\s*WEB\s*:\s*(https?:\/\/[^\]\s]+)\s*\]?\]/i.exec(String(text || ""));
+  return m ? m[1].trim() : null;
+}
+
+/** Entra a una página pública y trae su texto legible (lector r.jina.ai, sin llave). */
+export async function fetchPage(url, signal = null) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return { ok: false, text: "URL no válida.", source: "" };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  const onA = () => ctrl.abort();
+  if (signal) signal.addEventListener("abort", onA, { once: true });
+  try {
+    const res = await fetch("https://r.jina.ai/" + u, { signal: ctrl.signal, headers: { accept: "text/plain" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const text = (await res.text()).replace(/\n{3,}/g, "\n\n").trim().slice(0, 6000);
+    if (!text) return { ok: false, text: "La página no devolvió texto.", source: u };
+    return { ok: true, text, source: u };
+  } catch (e) {
+    if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+    return { ok: false, text: "No pude entrar a esa página (" + (e.message || e) + "). Puede bloquear lectores o pedir login.", source: u };
+  } finally {
+    clearTimeout(t);
+    if (signal) signal.removeEventListener("abort", onA);
+  }
 }

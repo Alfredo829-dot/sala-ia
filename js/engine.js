@@ -6,7 +6,7 @@ import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
-import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, findWebTag, fetchPage, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 import { buildPlantedPromptBlock } from "./seeds.js";
 
 const HUMAN_VOICE = [
@@ -140,6 +140,7 @@ function toolsInstructions(enabled, autonomous = false) {
     "",
     "HERRAMIENTAS (opcionales, úsalas solo cuando de verdad ayuden; máximo una búsqueda por turno):",
     "- Para buscar un dato real, cifra, noticia o hecho: escribe [[BUSCAR: consulta corta]] AL PRINCIPIO de tu respuesta. Recibirás resultados reales y luego das tu intervención.",
+    "- Para ENTRAR a una página web pública y leerla (una noticia, un artículo, una ficha, la página que mencione Alfredo): escribe [[WEB: https://direccion-completa]] AL PRINCIPIO de tu respuesta. Recibirás el texto real de la página y luego das tu intervención citando lo que leíste. Solo páginas públicas, nada con login.",
     "- Para una cuenta exacta: [[CALC: expresión]] (ej. [[CALC: 1500 * 12]]).",
     "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno; úsala seguido cuando el tema sea visual (lugares, objetos, estilos, comida, carros, arte, memes, referencias) para que la plática traiga imágenes de Google/Pinterest relacionadas; no la fuerces si el tema es puro texto o código.",
     "- Para dejar una conclusión o idea clave en la pizarra compartida: [[NOTA: idea breve]].",
@@ -545,6 +546,23 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
       if (e?.name === "AbortError") throw e;
       text = draft; // si falla la segunda pasada, usa el borrador sin etiquetas
     }
+  }
+
+  // Entrar a una página: [[WEB: url]] trae el texto real y segunda pasada
+  const webUrl = tools ? findWebTag(text) : null;
+  if (webUrl) {
+    if (onStatus) onStatus(`🌐 ${speaker.name} está entrando a: ${webUrl.slice(0, 60)}…`);
+    let page;
+    try { page = await fetchPage(webUrl, signal); }
+    catch (e) { if (e?.name === "AbortError") throw e; page = { ok: false, text: "No se pudo entrar.", source: webUrl }; }
+    toolChips.push({ type: "web", query: webUrl, label: `🌐 Entró a: ${webUrl}`, detail: page.ok ? page.text.slice(0, 700) : page.text, sources: [], links: [{ label: "🌐 Abrir página", url: webUrl }] });
+    const draft = extractTags(text).clean;
+    const secondPrompt = userPrompt + `\n\n[TEXTO REAL DE LA PÁGINA ${webUrl}]\n${page.text}\n\n` + (draft ? `Tu borrador era:\n${draft}\n\n` : "") + `Ahora escribe tu intervención final como ${speaker.name}, usando lo que leíste en la página (cita datos concretos). No vuelvas a entrar ni escribas la etiqueta WEB.`;
+    try {
+      const res2 = await generateCompletion({ systemPrompt, userPrompt: secondPrompt, maxTokens, temperature: 0.9, signal, images });
+      text = res2.text;
+      res = { ...res2, latencyMs: res.latencyMs + res2.latencyMs };
+    } catch (e) { if (e?.name === "AbortError") throw e; text = draft; }
   }
 
   const evo = extractEvoTags(text);
