@@ -4,7 +4,7 @@ import {
 } from "./api.js";
 import {
   loadState, saveState, getActiveRoom, createRoomFromPreset, newAgentFrom, trimRoom,
-  exportBackup, importBackup, roomToText, uid, MAX_AGENTS, agentMemoryStats
+  exportBackup, importBackup, roomToText, uid, MAX_AGENTS, agentMemoryStats, recallAgentMemory, forgetAgentMemory
 } from "./store.js";
 import { ROOM_PRESETS, MODES, LENGTHS, DELAYS, STARTER_TOPICS, AGENT_COLORS, AGENT_EMOJIS } from "./templates.js";
 import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER, planTurn } from "./engine.js";
@@ -1951,7 +1951,7 @@ function appSettingsHtml() {
     <div class="card"><h3>🪞 Autoevaluación de la casa</h3>
       <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
       <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.9</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.10</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2143,6 +2143,7 @@ function openAgentEditor(agent) {
     <div class="form-group"><label>🎚️ Nivel de cinismo: <span id="ag-cynicism-val">${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}</span>/100</label>
       <input id="ag-cynicism" class="range-input" type="range" min="0" max="100" step="1" value="${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}" oninput="document.getElementById('ag-cynicism-val').textContent=this.value" />
       <span class="help">0 = cálido y optimista · 50 = equilibrado · 100 = cínico al máximo, con guarda de estabilidad para que no derive.</span></div>
+    ${(() => { const mem = recallAgentMemory(a.name); return `<div class="form-group"><label>🧠 Memoria viva (${mem.length} recuerdos)</label>${mem.length ? mem.map((n) => `<p class="small muted">• ${esc(n)}</p>`).join("") + `<button class="btn btn-sm" data-action="forget-memory" data-name="${esc(a.name)}">🗑️ Olvidar su memoria</button>` : '<p class="small muted">Todavía no recuerda nada. Deja correr una sala y empezará a guardar lo que aprenda.</p>'}</div>`; })()}
     <div class="modal-actions">
       <button class="btn" data-action="close-modal">Cancelar</button>
       <button class="btn btn-primary" data-action="save-agent">💾 Guardar</button>
@@ -2335,6 +2336,13 @@ document.addEventListener("click", (e) => {
   const r = room();
   switch (a) {
     case "close-modal": closeModal(); break;
+    case "forget-memory": {
+      if (!confirm("¿Borrar la memoria viva de " + (btn.dataset.name || "este agente") + "?")) break;
+      forgetAgentMemory(btn.dataset.name);
+      toast("🧠 Memoria borrada.");
+      closeModal();
+      break;
+    }
     case "self-eval": {
       const rooms = state.rooms || [];
       const agents = rooms.flatMap((r) => r.agents || []);
@@ -2347,7 +2355,7 @@ document.addEventListener("click", (e) => {
       if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
       if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
       if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
-      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.9</h3>
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.10</h3>
         <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
         <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
         <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>

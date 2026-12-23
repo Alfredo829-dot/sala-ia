@@ -255,7 +255,7 @@ export const ROOM_PRESETS = {
     topic: "SOLO CÓDIGO para mejorar el mismo sitio Sala IA (HTML/CSS/JS, módulos ES, sin compilación). Archivos: index.html, css/styles.css, js/ui.js, js/engine.js, js/templates.js, js/store.js, js/tools.js, js/evolution.js, js/seeds.js, js/ensayo.js, js/camino.js, sw.js. CRITERIO AUTOPILOT: ataca primero lo que más le duele a la casa, en este orden: 1) errores que rompen salas, 2) memoria y contexto de agentes, 3) anti-atorón y validación, 4) velocidad y cuota de llaves, 5) interfaz. Cada turno: analiza el código anterior, mejóralo y avanza a otra cosa. Prohibido atorarse en lo mismo y prohibido parches tibios: si no hace más potente a Sala IA, no lo propongas.",
     agents: [
       {
-        name: "GENERADOR",
+        name: "GENERADOR", cynicism: 70,
         title: "Escribe el código",
         emoji: "⌨️",
         color: "#a78bfa",
@@ -264,7 +264,7 @@ export const ROOM_PRESETS = {
           "REGLA ÚNICA: hablas en PURO CÓDIGO. Nada de plática, nada de explicaciones fuera del código, nada de saludos. Tu respuesta es UN solo bloque de código listo para pegar en Sala IA, empezando con un comentario de una línea: // archivo: js/ejemplo.js — qué mejora. Antes de escribir, analiza el código que dejó OPTIMIZADOR: corrige sus errores, mejora su versión y AGREGA algo nuevo que avance el sitio (función, pantalla, modo, automatización). Nunca repitas el mismo bloque igual. Si el tema anterior ya quedó o se atoró dos vueltas, CAMBIA de archivo o de mejora sin pedir permiso. Código real y completo de la función o parche, no pseudocódigo ni ideas vagas."
       },
       {
-        name: "OPTIMIZADOR",
+        name: "OPTIMIZADOR", cynicism: 90,
         title: "Analiza y mejora",
         emoji: "🔬",
         color: "#22c55e",

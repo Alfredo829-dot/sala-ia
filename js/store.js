@@ -243,3 +243,11 @@ export function agentMemoryStats() {
     return Object.entries(all).map(([name, list]) => ({ name, notes: Array.isArray(list) ? list.length : 0 }));
   } catch { return []; }
 }
+
+export function forgetAgentMemory(name) {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    delete all[String(name || "").toUpperCase()];
+    localStorage.setItem(AGENT_MEMORY_KEY, JSON.stringify(all));
+  } catch { /* nada que olvidar */ }
+}
