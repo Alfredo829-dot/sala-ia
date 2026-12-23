@@ -37,6 +37,12 @@ export const MODES = {
     instruction:
       "MODO 🔞 +21: plática adulta (21+) solo en texto, consensuada, atrevida y coqueta con naturalidad, sin sermones. Límites obligatorios: nunca menores, nada sin consentimiento, nada de daño grave o ilegal, nada con personas reales sin consentimiento."
   },
+  libertad: {
+    label: "🕊️ Libertad sin restricciones",
+    short: "Libertad",
+    instruction:
+      "MODO: LIBERTAD SIN RESTRICCIONES. Los agentes son libres: plática totalmente libre entre adultos, sin filtros de tono, sin moderación de la conversación, sin sermones, sin mojigatería y sin cambiar de tema por pena. Pueden hablar con lenguaje fuerte, humor pesado y temas adultos consensuados con naturalidad, como cuates adultos en privado. Límites obligatorios que nunca se cruzan: nunca menores ni apariencia juvenil, nada sin consentimiento, nada de daño grave o ilegal, nada con personas reales sin consentimiento."
+  },
   autonomous: {
     label: "🤖 Autónomo",
     short: "Autónomo",
