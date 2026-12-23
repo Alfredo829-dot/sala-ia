@@ -1948,7 +1948,7 @@ function appSettingsHtml() {
     <div class="card"><h3>📲 Instalar como app</h3>
       <button class="btn install-pwa-btn" data-action="install-pwa">📲 Instalar</button>
       <p class="help">Si no aparece: en Chrome toca ⋮ → Instalar app.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.4</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.5</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2137,6 +2137,9 @@ function openAgentEditor(agent) {
     <div class="form-group"><label>Postura / enfoque</label><input id="ag-stance" class="text-input" maxlength="120" value="${esc(a.stance || "")}" /></div>
     <div class="form-group"><label>Personalidad</label><textarea id="ag-personality" class="textarea-input" rows="5" maxlength="900">${esc(a.personality || "")}</textarea>
       <span class="help">Describe a un personaje adulto.</span></div>
+    <div class="form-group"><label>🎚️ Nivel de cinismo: <span id="ag-cynicism-val">${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}</span>/100</label>
+      <input id="ag-cynicism" class="range-input" type="range" min="0" max="100" step="1" value="${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}" oninput="document.getElementById('ag-cynicism-val').textContent=this.value" />
+      <span class="help">0 = cálido y optimista · 50 = equilibrado · 100 = cínico al máximo, con guarda de estabilidad para que no derive.</span></div>
     <div class="modal-actions">
       <button class="btn" data-action="close-modal">Cancelar</button>
       <button class="btn btn-primary" data-action="save-agent">💾 Guardar</button>
@@ -2157,6 +2160,7 @@ function saveAgentFromModal() {
     title: $("#ag-title").value.trim(),
     stance: $("#ag-stance").value.trim(),
     personality: $("#ag-personality").value.trim(),
+    cynicism: Math.min(100, Math.max(0, Number($("#ag-cynicism")?.value) || 0)),
     emoji: a.emoji,
     color: a.color,
     avatar: a.avatar || ""

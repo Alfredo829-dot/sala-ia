@@ -905,3 +905,5 @@ body.kb-open .dock { bottom: calc(var(--dock-bottom) + 4px); padding-bottom: 8px
     scroll-behavior: auto !important; transition-duration: .01ms !important;
   }
 }
+
+.range-input{width:100%;accent-color:var(--accent,#8b5cf6);height:32px;cursor:pointer}

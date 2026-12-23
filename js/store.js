@@ -18,6 +18,7 @@ function makeAgent(a) {
     color: a.color || "#38bdf8",
     stance: a.stance || "",
     personality: a.personality || "",
+    cynicism: Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50)),
     avatar: typeof a.avatar === "string" && a.avatar.startsWith("data:image/") ? a.avatar : "",
     muted: false
   };

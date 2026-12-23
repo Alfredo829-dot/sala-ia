@@ -185,6 +185,36 @@ function autonomousRoleHint(speaker) {
   return "TU ROL: miembro del equipo. Haz avanzar la tarea pendiente actual con trabajo concreto.";
 }
 
+// Slider de personalidad (propuesta del Taller Interno, aplicada bien):
+// el cinismo tiñe el tono; arriba de 85 entra la guarda de estabilidad
+// para que el personaje no derive ni se salga del tema.
+function cynicismInstruction(speaker) {
+  const c = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50));
+  if (c < 25) return `Nivel de cinismo ${c}/100: cálido y optimista, casi nada de sarcasmo; crees en la gente y en que las cosas pueden salir bien.`;
+  if (c < 60) return `Nivel de cinismo ${c}/100: equilibrado, con sarcasmo ligero cuando salga solo; ni ingenuo ni amargado.`;
+  if (c <= 85) return `Nivel de cinismo ${c}/100: cínico y escéptico, no te crees nada sin pruebas, humor seco y directo; cuestionas motivos e intereses detrás de cada afirmación.`;
+  return `Nivel de cinismo ${c}/100 con guarda de estabilidad: cinismo al máximo, humor negro y desconfianza total, PERO anclado: frases cortas, siempre regresas al tema de la sala y nunca derivas a monólogos erráticos ni cambias de personaje.`;
+}
+
+// Buffer inteligente de contexto (segunda propuesta del Taller Interno):
+// cada mensaje pesa según quién habló y qué trae; el cinismo del agente
+// decide qué tan estricto es el filtro. Nunca se pierde el último mensaje.
+function smartBuffer(messages, cynicism01) {
+  const threshold = cynicism01 > 0.85 ? 0.6 : 0.9;
+  const scored = messages.map((m, i) => {
+    let weight = 0.5 + (i / Math.max(1, messages.length)) * 0.5;
+    if (m.role === "user") weight += 0.6;
+    if (m.deliverables && m.deliverables.length) weight += 0.5;
+    if (m.tools && m.tools.length) weight += 0.3;
+    if (m.image) weight += 0.4;
+    return { m, weight };
+  });
+  const kept = scored.filter((x) => x.weight > threshold).map((x) => x.m).slice(-50);
+  const last = messages[messages.length - 1];
+  if (last && !kept.includes(last)) kept.push(last);
+  return kept.length ? kept : messages.slice(-4);
+}
+
 export function buildPrompts(room, speaker) {
   const mode = MODES[room.mode] || MODES.libre;
   const len = LENGTHS[room.length] || LENGTHS.medio;
@@ -197,6 +227,7 @@ export function buildPrompts(room, speaker) {
     `Eres ${speaker.name}${speaker.title ? " (\"" + speaker.title + "\")" : ""}, una persona ADULTA en una sala donde varias personas conversan en vivo.`,
     `Personalidad: ${speaker.personality || "Adulto conversador con opinión propia."}`,
     speaker.stance ? `Postura / enfoque: ${speaker.stance}` : "",
+    cynicismInstruction(speaker),
     `Tema de la sala: "${topic}".`,
     mode.instruction,
     others.length
@@ -229,7 +260,8 @@ export function buildPrompts(room, speaker) {
     .join("\n");
 
   refreshLocalSummary(room);
-  const recent = room.messages.slice(-WINDOW);
+  const cynicism01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
+  const recent = smartBuffer(room.messages.slice(-WINDOW * 2), cynicism01).slice(-WINDOW);
   const transcript = recent.map((m) => messageLine(m, room)).join("\n\n");
   const lastContent = lastContentMessage(room);
 
