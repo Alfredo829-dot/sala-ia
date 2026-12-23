@@ -348,6 +348,15 @@ export function buildPrompts(room, speaker) {
   return { systemPrompt, userPrompt: parts.join("\n\n"), maxTokens: len.maxTokens, images: imgs.map((m) => m.image) };
 }
 
+// Remodelación anti-sermón (propuesta del Taller): en Libertad/+21 se quitan
+// las líneas de sermón/mojigatería que el modelo a veces mete por reflejo.
+const SERMON_RE = /^\s*(como (una? )?(ia|inteligencia artificial)|es importante (recordar|mencionar|tener en cuenta)|cabe (mencionar|destacar|aclarar)|recuerda que|ten en cuenta que|debo (aclarar|advertir|mencionar)|quiero aclarar que|sin embargo,? es importante|por favor,? (recuerda|ten en cuenta)|es fundamental (recordar|entender))/i;
+function stripSermon(t) {
+  const lines = t.split("\n").filter((l) => !SERMON_RE.test(l));
+  const out = lines.join("\n").trim();
+  return out || t;
+}
+
 function tidyReply(text, speaker, room) {
   let t = String(text || "").trim();
   const names = [speaker.name, ...room.agents.map((a) => a.name)].map(escapeRe);
@@ -355,6 +364,7 @@ function tidyReply(text, speaker, room) {
   t = t.replace(re, "");
   t = t.replace(/^\*\*(.*)\*\*$/s, "$1");
   if (/^["“].*["”]$/s.test(t)) t = t.slice(1, -1).trim();
+  if (room.mode === "libertad" || room.mode === "adult21") t = stripSermon(t);
   return t.trim();
 }
 
