@@ -141,7 +141,7 @@ function toolsInstructions(enabled, autonomous = false) {
     "HERRAMIENTAS (opcionales, úsalas solo cuando de verdad ayuden; máximo una búsqueda por turno):",
     "- Para buscar un dato real, cifra, noticia o hecho: escribe [[BUSCAR: consulta corta]] AL PRINCIPIO de tu respuesta. Recibirás resultados reales y luego das tu intervención.",
     "- Para una cuenta exacta: [[CALC: expresión]] (ej. [[CALC: 1500 * 12]]).",
-    "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno y SOLO cuando ver la imagen de verdad ayude a entender el tema; no la uses en cada turno.",
+    "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno; úsala seguido cuando el tema sea visual (lugares, objetos, estilos, comida, carros, arte, memes, referencias) para que la plática traiga imágenes de Google/Pinterest relacionadas; no la fuerces si el tema es puro texto o código.",
     "- Para dejar una conclusión o idea clave en la pizarra compartida: [[NOTA: idea breve]].",
     "- Para registrar tu postura en una votación: [[VOTO: opción]] (ej. [[VOTO: emprender]]).",
     "- Si el tema pide elegir entre opciones, si Alfredo pide votar, o si ya hay votos en la pizarra, registra tu postura con [[VOTO: opción]] usando una opción corta.",

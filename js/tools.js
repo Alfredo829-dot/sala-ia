@@ -530,6 +530,7 @@ function imageLinks(q) {
   const e = encodeURIComponent(q);
   return [
     { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "📌 Pinterest", url: "https://www.pinterest.com/search/pins/?q=" + e },
     { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
     { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
   ];

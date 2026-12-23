@@ -1527,6 +1527,7 @@ function imageLinksFor(g) {
   const e = encodeURIComponent(g.query || "");
   return [
     { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "📌 Pinterest", url: "https://www.pinterest.com/search/pins/?q=" + e },
     { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
     { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
   ];
@@ -1951,7 +1952,7 @@ function appSettingsHtml() {
     <div class="card"><h3>🪞 Autoevaluación de la casa</h3>
       <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
       <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.11</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.12</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2355,7 +2356,7 @@ document.addEventListener("click", (e) => {
       if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
       if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
       if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
-      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.11</h3>
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.12</h3>
         <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
         <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
         <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>
