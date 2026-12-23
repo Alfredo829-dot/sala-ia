@@ -27,7 +27,8 @@ import {
 import {
   ensureCaminos, getCamino, newCamino, runCamino, recalcCamino, localRefusal, hasKeys as caminoHasKeys,
   bestPathLines, caminoToText, pathProbability, formulaText, clampChance, clampWeight, fmtNum, defaultFactors,
-  PROB_LABEL, MAX_ADVANCES, MAX_BACKTRACKS, ASSUME_NOTE, EXTRA_FORMULAS, computeExtra, combinedProbability
+  PROB_LABEL, MAX_ADVANCES, MAX_BACKTRACKS, ASSUME_NOTE, EXTRA_FORMULAS, computeExtra, combinedProbability,
+  buildKit, localKit, kitToText
 } from "./camino.js";
 
 const state = loadState();
@@ -257,7 +258,7 @@ function caminoSheetHtml() {
         '<div class="small muted">' + esc(ASSUME_NOTE) + '</div>' +
         (function () { const cb = combinedProbability(c); return cb.text ? '<div class="cam-prob"><b>🧩 Probabilidad combinada</b><div class="cam-formula">' + esc(cb.text) + '</div></div>' : ""; })() +
         '<div class="cam-label-prob">' + esc(PROB_LABEL) + '</div></div>' +
-      '</div>' + camExtrasHtml(c) + '<div class="card"><div class="row ens-actions"><button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
+      '</div>' + camKitHtml(c) + camExtrasHtml(c) + '<div class="card"><div class="row ens-actions"><button class="btn btn-sm" data-action="camino-copy" data-id="' + esc(c.id) + '">📋 Copiar</button>' +
         '<button class="btn btn-sm" data-action="camino-share" data-id="' + esc(c.id) + '">📤 Compartir</button>' +
         '<button class="btn btn-sm btn-danger" data-action="camino-del" data-id="' + esc(c.id) + '">🗑️ Borrar</button></div></div>';
     }
@@ -315,6 +316,76 @@ async function startCamino() {
   }
 }
 
+
+
+/* ---------------- v4.8: 🧰 prompts, códigos y herramientas del Camino ---------------- */
+let caminoKitBusy = false;
+function camKitPartHtml(c, p, key) {
+  if (!p) return "";
+  const id = esc(c.id);
+  let h = '<div class="cam-kit-part">';
+  h += '<div class="cam-kit-h">✍️ Prompts</div>';
+  (p.prompts || []).forEach((x, k) => {
+    h += '<div class="cam-kit-prompt"><div class="ens-text">' + esc(x) + '</div>' +
+      '<button class="btn btn-sm" data-action="camino-kit-copy" data-id="' + id + '" data-step="' + key + '" data-piece="prompt" data-k="' + k + '">📋 Copiar prompt</button></div>';
+  });
+  if (!(p.prompts || []).length) h += '<div class="small muted">No hay prompts para este paso.</div>';
+  h += '<div class="cam-kit-h">💻 Código</div>';
+  if (p.needsCode && p.code) {
+    h += '<pre class="cam-code"><code>' + esc(p.code) + '</code></pre>' +
+      (p.codeNote ? '<div class="cam-why">' + esc(p.codeNote) + '</div>' : "") +
+      '<button class="btn btn-sm" data-action="camino-kit-copy" data-id="' + id + '" data-step="' + key + '" data-piece="code">📋 Copiar código</button>';
+  } else {
+    h += '<div class="small muted cam-nocode">' + esc(p.codeNote || "Este paso no necesita código.") + '</div>';
+  }
+  h += '<div class="cam-kit-h">🧰 Herramientas</div>';
+  if ((p.tools || []).length) {
+    h += '<div class="cam-tools">' + p.tools.map((t) => '<div class="cam-tool">• <b>' + esc(t.name) + '</b>' + (t.why ? ' — ' + esc(t.why) : "") + '</div>').join("") + '</div>';
+  } else h += '<div class="small muted">Sin herramientas anotadas.</div>';
+  h += '</div>';
+  return h;
+}
+function camKitHtml(c) {
+  const k = c.kit;
+  const id = esc(c.id);
+  if (caminoKitBusy) return '<div class="card cam-kit"><h3 style="margin:0 0 6px">🧰 Prompts, códigos y herramientas</h3><div class="ens-status">⏳ Juntando los prompts, códigos y herramientas…</div></div>';
+  if (!k) {
+    return '<div class="card cam-kit"><h3 style="margin:0 0 6px">🧰 Prompts, códigos y herramientas</h3>' +
+      '<div class="small muted">Este camino se armó antes de esta función. Tócale para sacar los prompts, códigos y herramientas de cada paso.</div>' +
+      '<button class="btn btn-primary btn-full" data-action="camino-kit" data-id="' + id + '">🧰 Sacar prompts, códigos y herramientas</button></div>';
+  }
+  let h = '<div class="card cam-kit"><h3 style="margin:0 0 6px">🧰 Prompts, códigos y herramientas del proceso' + (k.source === "local" ? " (sin IA)" : "") + '</h3>';
+  if (k.source === "local") h += '<div class="ens-nokeys">🔑 Esto es <b>(sin IA)</b>' + (k.why ? ": " + esc(k.why) : "") + ' Son prompts de plantilla y herramientas según el tema; no se revisó a fondo tu caso. Con llaves gratis en ⚙️ Ajustes → 🔑 Llaves sale hecho para tu meta.</div>';
+  h += '<div class="small muted">Para cada paso del mejor camino: prompts para pegar en una IA, el código solo si el paso lo necesita, y herramientas gratis para usar desde el cel.</div>';
+  (k.steps || []).forEach((st, idx) => {
+    h += '<details class="cam-kit-step"' + (idx === 0 ? " open" : "") + '><summary>' + st.n + ". " + esc(st.text) + '</summary>' + camKitPartHtml(c, st, String(idx)) + '</details>';
+  });
+  if (k.summary) h += '<details class="cam-kit-step cam-kit-sum" open><summary>📦 Resumen de todo el camino</summary>' + camKitPartHtml(c, k.summary, "sum") + '</details>';
+  h += '<div class="row ens-actions"><button class="btn btn-sm" data-action="camino-kit-copy" data-id="' + id + '" data-piece="all">📋 Copiar todo</button>' +
+    '<button class="btn btn-sm" data-action="camino-kit" data-id="' + id + '">🔄 Volver a sacar</button></div></div>';
+  return h;
+}
+async function makeCaminoKit(id) {
+  const c = getCamino(state, id);
+  if (!c || caminoKitBusy || caminoBusy) return;
+  caminoKitBusy = true;
+  renderSheet();
+  try { await buildKit(c, null); } catch { try { c.kit = localKit(c, "No se pudo armar con IA."); } catch {} }
+  caminoKitBusy = false;
+  persist();
+  if (sheetKind === "camino") renderSheet();
+  toast(c.kit && c.kit.source === "local" ? "🧰 Listo (sin IA)." : "🧰 Prompts, códigos y herramientas listos.", "ok");
+}
+function camKitCopyText(c, step, piece, k) {
+  if (piece === "all") return kitToText(c);
+  const kit = c.kit;
+  if (!kit) return "";
+  const part = step === "sum" ? kit.summary : (kit.steps || [])[Number(step)];
+  if (!part) return "";
+  if (piece === "code") return part.code || "";
+  if (piece === "prompt") return (part.prompts || [])[Number(k)] || "";
+  return "";
+}
 
 function camExtrasHtml(c) {
   const ex = c.extras || {};
@@ -1660,7 +1731,7 @@ function moreSettingsHtml() {
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
       <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.7.2</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.8.0</h3>
       <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
 }
 
@@ -2071,6 +2142,15 @@ document.addEventListener("click", (e) => {
     case "camino-add-factor": { const c = getCamino(state, btn.dataset.id); if (!c || caminoBusy) break; const fs = readCaminoFactorInputs("saved"); if (fs) c.factors = fs; c.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); persist(); renderSheet(); break; }
     case "camino-save-factors": saveCaminoFactors(btn.dataset.id); break;
     case "camino-extras-calc": saveCaminoExtras(btn.dataset.id); break;
+    case "camino-kit": makeCaminoKit(btn.dataset.id); break;
+    case "camino-kit-copy": {
+      const c = getCamino(state, btn.dataset.id);
+      if (!c) break;
+      const piece = btn.dataset.piece || "all";
+      const txt = camKitCopyText(c, btn.dataset.step || "", piece, btn.dataset.k || "0");
+      if (txt) copyText(txt, piece === "code" ? "📋 Código copiado." : piece === "prompt" ? "📋 Prompt copiado." : "📋 Todo copiado.");
+      break;
+    }
     case "camino-copy": { const c = getCamino(state, btn.dataset.id); if (c) copyText(caminoToText(c), "📋 Camino copiado."); break; }
     case "camino-share": { const c = getCamino(state, btn.dataset.id); if (!c) break; const txt = caminoToText(c); shareText("🧭 El Camino — Sala IA", txt).then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; se copió."); }); break; }
     case "camino-del": { const c = getCamino(state, btn.dataset.id); if (!c || (caminoBusy && caminoRunningId === c.id)) break; if (!confirm("¿Borrar este camino?")) break; state.caminos = ensureCaminos(state).filter((x) => x.id !== c.id); if (caminoCurrentId === c.id) caminoCurrentId = null; persist(); renderSheet(); toast("🗑️ Camino borrado."); break; }

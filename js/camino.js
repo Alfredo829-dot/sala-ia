@@ -1,4 +1,4 @@
-// Sala IA v4.6/v4.7 — 🧭 El Camino: Alfredo pone una META y en qué PUNTO está.
+// Sala IA v4.6/v4.7/v4.8 — 🧭 El Camino: Alfredo pone una META y en qué PUNTO está.
 // La sala arma el camino paso a paso. Si un paso ya no deja seguir, se regresa al último punto que sí funcionó,
 // saca 3 variantes, revisa cuál sí deja continuar, se queda con esa y sigue. Así hasta llegar a la meta o topar con un límite.
 // Es un plan / rastro de razonamiento, no hechos verificados.
@@ -407,6 +407,7 @@ export async function runCamino(c, { signal = null, onUpdate = () => {} } = {}) 
     if (!hasKeys()) {
       localFallback(c);
       recalcCamino(c);
+      try { c.kit = localKit(c, "No había llaves puestas."); } catch {}
       upd();
       return c;
     }
@@ -539,6 +540,10 @@ export async function runCamino(c, { signal = null, onUpdate = () => {} } = {}) 
     finish(c, stopped(c, signal) ? "detenido" : "error", stopped(c, signal) ? "Lo detuviste. Aquí va el mejor camino hasta ahorita." : "Algo falló al armar el camino. Aquí va lo que se alcanzó a hacer.");
   }
   recalcCamino(c);
+  // v4.8: prompts, códigos y herramientas del proceso
+  if (c.status !== "rechazado") {
+    try { await buildKit(c, signal && signal.aborted ? null : signal); } catch { try { c.kit = localKit(c, "No se pudo armar con IA."); } catch {} }
+  }
   upd();
   return c;
 }
@@ -611,8 +616,211 @@ export function caminoToText(c) {
   L.push(ASSUME_NOTE);
   if (c.pathProb) L.push("", c.pathProb.text, "Cada paso es P(paso | camino hasta aquí), después de actualizar con Bayes.");
   L.push(PROB_LABEL);
+  if (c.kit) L.push("", kitToText(c));
   L.push("", "Avances: " + c.advances + "/" + MAX_ADVANCES + " · Regresos: " + c.backtracks + "/" + MAX_BACKTRACKS);
   L.push("(Es un plan, no hechos verificados.)");
+  return L.join("\n");
+}
+
+// Como parseJsonObject, pero sin sacar el bloque ```...```: el código de un paso puede traer esas marcas y rompería el JSON.
+function parseJsonObjectKeepFences(text) {
+  const raw = String(text || "").trim();
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try { return JSON.parse(raw.slice(start, end + 1)); } catch { return parseJsonObject(raw); }
+}
+
+/* ---------------- v4.8: 🧰 prompts, códigos y herramientas del proceso ---------------- */
+// Para cada paso elegido del camino (y un resumen final) se guardan:
+// prompts listos para pegar en una IA, código solo si el paso lo necesita, y herramientas gratis que se usan desde el cel.
+// Se guarda dentro del camino (c.kit), así queda en los caminos guardados y en el respaldo JSON.
+
+function stripQuotes(s) {
+  let t = String(s || "").trim();
+  const m = t.match(/^\x60\x60\x60[\w-]*\s*\n?([\s\S]*?)\n?\x60\x60\x60$/);
+  if (m) t = m[1].trim();
+  return t;
+}
+function strList(v, maxItems, maxLen) {
+  const arr = Array.isArray(v) ? v : (typeof v === "string" && v.trim() ? [v] : []);
+  return arr.map((x) => (x && typeof x === "object" ? clean(x.texto || x.prompt || x.text || "", maxLen) : clean(x, maxLen))).filter(Boolean).slice(0, maxItems);
+}
+function toolList(v) {
+  const arr = Array.isArray(v) ? v : (typeof v === "string" && v.trim() ? [v] : []);
+  return arr.map((x) => {
+    if (x && typeof x === "object") {
+      const name = oneLine(x.nombre || x.name || "", 80);
+      const why = oneLine(x.para || x.why || x.uso || "", 200);
+      return name ? { name, why } : null;
+    }
+    const name = oneLine(x, 120);
+    return name ? { name, why: "" } : null;
+  }).filter(Boolean).slice(0, 5);
+}
+function truthy(v) {
+  return v === true || ["true", "si", "sí", "yes", "1"].includes(String(v).toLowerCase().trim());
+}
+function normKitPart(o, fallbackStep) {
+  o = o && typeof o === "object" ? o : {};
+  const code = stripQuotes(clean(o.codigo || o.code || "", 4000));
+  const needs = truthy(o.necesita_codigo != null ? o.necesita_codigo : o.needsCode) && !!code;
+  let prompts = strList(o.prompts, 3, 1500);
+  if (!prompts.length && fallbackStep) prompts = [fallbackStep];
+  let tools = toolList(o.herramientas || o.tools);
+  return {
+    prompts,
+    needsCode: needs,
+    code: needs ? code : "",
+    codeNote: needs ? oneLine(o.nota_codigo || "", 300) : (oneLine(o.nota_codigo || "", 300) || "Este paso no necesita código."),
+    tools
+  };
+}
+
+const TOOL_RULES = [
+  [/m[uú]sic|rola|canci[oó]n|beat|rap|letra|audio|grab|voz|mezcl|master/i, [
+    { name: "BandLab", why: "grabar, mezclar y armar beats desde el cel (gratis)" },
+    { name: "Suno", why: "hacer música con IA (plan gratis con límite)" },
+    { name: "Grabadora de voz del cel", why: "grabar ideas o demos" }]],
+  [/video|tiktok|reel|short|youtube|grabar/i, [
+    { name: "CapCut", why: "editar videos desde el cel (versión gratis)" },
+    { name: "YouTube", why: "subir videos o buscar tutoriales" }]],
+  [/foto|imagen|editar|retoqu|dise[ñn]o|logo|portada|flyer|publicaci[oó]n/i, [
+    { name: "Canva", why: "diseños, portadas y publicaciones (plan gratis)" },
+    { name: "Gemini", why: "editar o generar imágenes por chat (gratis)" },
+    { name: "Photopea", why: "editor tipo Photoshop en el navegador (gratis)" }]],
+  [/app|p[aá]gina|web|sitio|c[oó]digo|program|html|script|bot/i, [
+    { name: "GitHub Pages", why: "publicar una página gratis" },
+    { name: "Termux", why: "correr código en el cel sin root" },
+    { name: "Gemini o Groq", why: "pedir el código y que te explique cada parte" }]],
+  [/vend|negocio|client|precio|tienda|product|cobr|entreg/i, [
+    { name: "WhatsApp Business", why: "catálogo y respuestas rápidas a clientes (gratis)" },
+    { name: "Facebook Marketplace", why: "publicar lo que vendes" },
+    { name: "Canva", why: "hacer anuncios y fotos de producto" }]],
+  [/estudi|aprend|curso|examen|escuela|tarea/i, [
+    { name: "Khan Academy", why: "cursos gratis" },
+    { name: "YouTube", why: "tutoriales paso a paso" }]],
+  [/dinero|ahorr|gasto|cuenta|presupuest|n[uú]mer/i, [
+    { name: "Google Sheets", why: "llevar cuentas y presupuestos (gratis)" },
+    { name: "Calculadora del cel", why: "cuentas rápidas" }]]
+];
+const BASE_TOOLS = [
+  { name: "Notas del cel", why: "anotar lo que haces y lo que sale" },
+  { name: "Google", why: "buscar información y comparar opciones" },
+  { name: "Gemini, ChatGPT o Groq", why: "pegar los prompts de este paso (versiones gratis)" }
+];
+function localTools(text) {
+  const out = [];
+  for (const [re, tools] of TOOL_RULES) if (re.test(text)) for (const t of tools) if (!out.some((x) => x.name === t.name)) out.push(t);
+  for (const t of BASE_TOOLS) if (out.length < 4 && !out.some((x) => x.name === t.name)) out.push(t);
+  return out.slice(0, 4);
+}
+function stepLabel(c, i) {
+  return (i === 0 ? "📍 Inicio: " : "Paso " + i + (c.nodes[i].origin === "variante" ? " (variante escogida): " : ": ")) + c.nodes[i].text;
+}
+function chosenSteps(c) {
+  return (c.nodes || []).map((n, i) => ({ i, n })).filter((x) => x.i > 0);
+}
+
+/** Kit (sin IA): prompts de plantilla, sin código inventado y herramientas según palabras del paso. */
+export function localKit(c, why = "") {
+  const tag = "(sin IA) ";
+  const steps = chosenSteps(c).map(({ i, n }) => {
+    const prev = i > 1 ? c.nodes[i - 1].text : c.punto;
+    return {
+      n: i,
+      text: n.text,
+      prompts: [
+        tag + "Quiero lograr: " + c.meta + ". Voy en este paso: " + n.text + ". Vengo de: " + prev + ". Explícame paso por paso, fácil y desde el celular, cómo hacer este paso, qué necesito y cómo sé que ya quedó.",
+        tag + "Revisa este paso: \"" + n.text + "\" para mi meta \"" + c.meta + "\". Dime qué podría salir mal, cómo evitarlo y dame 2 alternativas gratis si no funciona."
+      ],
+      needsCode: false,
+      code: "",
+      codeNote: tag + "Sin IA no se sabe si este paso necesita código. Si crees que sí, pega el prompt de arriba y agrega: \"Si este paso necesita código, dámelo listo para copiar y dime dónde pegarlo\".",
+      tools: localTools(n.text + " " + c.meta)
+    };
+  });
+  const summary = {
+    prompts: [
+      tag + "Mi meta es: " + c.meta + ". Empecé en: " + c.punto + ". Mi camino es:\n" + bestPathLines(c).join("\n") + "\nDame para cada paso los prompts, las herramientas gratis que se usan desde el celular y el código solo si el paso lo necesita.",
+      tag + "Ayúdame a llegar a: " + c.meta + ". Hazme una lista de lo que necesito (herramientas gratis, tiempo y cosas por revisar) y un plan por días que pueda seguir desde el celular."
+    ],
+    needsCode: false,
+    code: "",
+    codeNote: tag + "Sin IA no se genera código. Si tu meta lleva código, usa el primer prompt de este resumen.",
+    tools: localTools(c.meta + " " + (c.nodes || []).map((n) => n.text).join(" "))
+  };
+  return { source: "local", why, steps, summary, at: Date.now() };
+}
+
+/** Pide a la IA el kit del camino. Si no hay llaves o falla, deja el kit (sin IA). Nunca lanza error. */
+export async function buildKit(c, signal = null) {
+  if (!c || c.status === "rechazado") return null;
+  const steps = chosenSteps(c);
+  if (!steps.length) { c.kit = localKit(c, "El camino no tiene pasos."); return c.kit; }
+  if (!hasKeys()) { c.kit = localKit(c, "No había llaves puestas."); return c.kit; }
+  const sys = BASE_SYS + "\n" + [
+    "Ya está armado el camino. Ahora, para CADA paso elegido y para un RESUMEN de todo el camino, da:",
+    "1) prompts: 1 o 2 prompts listos para copiar y pegar en una IA (Gemini, ChatGPT, etc.) para hacer ese paso. Que incluyan la meta y el paso.",
+    "2) necesita_codigo: true SOLO si ese paso de verdad necesita código (app, página, script, fórmula de hoja de cálculo...). Si es true, en codigo pon el código listo para copiar, corto. Si es false, deja codigo vacío. No inventes código si no hace falta.",
+    "3) herramientas: 2 a 4 herramientas GRATIS y concretas (apps, sitios o funciones del celular) que se usan en ese paso, usables desde el celular. Pon solo el nombre (y para qué sirve en 'para'). No pongas links ni herramientas de paga.",
+    'Devuelve ÚNICAMENTE JSON: {"pasos":[{"n":1,"prompts":["..."],"necesita_codigo":false,"codigo":"","nota_codigo":"","herramientas":[{"nombre":"...","para":"..."}]}],"resumen":{"prompts":["..."],"necesita_codigo":false,"codigo":"","nota_codigo":"","herramientas":[{"nombre":"...","para":"..."}]}}',
+    "Usa en n el número de paso tal como viene en la lista."
+  ].join("\n");
+  const user = ctxHeader(c) + "\n\nPASOS ELEGIDOS DEL CAMINO:\n" + steps.map(({ i }) => stepLabel(c, i)).join("\n") +
+    (c.result ? "\n\nRESULTADO: " + c.result : "") + "\n\nDame los prompts, códigos y herramientas:";
+  let j = null;
+  for (let k = 0; k < 2 && !j; k++) {
+    if (signal && signal.aborted) break;
+    try {
+      c.calls++;
+      const res = await generateCompletion({ systemPrompt: sys, userPrompt: user, maxTokens: 3500, temperature: k ? 0.3 : 0.5, signal });
+      j = parseJsonObjectKeepFences(res && res.text);
+    } catch (e) {
+      if (signal && signal.aborted) break;
+    }
+  }
+  if (!j) { c.kit = localKit(c, signal && signal.aborted ? "Lo detuviste antes." : "La IA no contestó bien."); return c.kit; }
+  const arr = Array.isArray(j.pasos) ? j.pasos : [];
+  const local = localKit(c);
+  const outSteps = steps.map(({ i, n }, pos) => {
+    let o = arr.find((x) => x && Number(x.n) === i);
+    if (!o && arr[pos] && typeof arr[pos] === "object" && arr[pos].n == null) o = arr[pos];
+    const part = normKitPart(o, "");
+    const fb = local.steps[pos];
+    if (!part.prompts.length) part.prompts = fb.prompts.map((p) => "(sin IA) " + p.replace(/^\(sin IA\)\s*/, ""));
+    if (!part.tools.length) part.tools = fb.tools;
+    return { n: i, text: n.text, ...part };
+  });
+  const summary = normKitPart(j.resumen, "");
+  if (!summary.prompts.length) summary.prompts = local.summary.prompts;
+  if (!summary.tools.length) summary.tools = local.summary.tools;
+  c.kit = { source: "llm", why: "", steps: outSteps, summary, at: Date.now() };
+  return c.kit;
+}
+
+function kitPartText(p, L) {
+  L.push("✍️ Prompts:");
+  (p.prompts || []).forEach((x, k) => L.push("  " + (k + 1) + ") " + x));
+  L.push("💻 Código:");
+  if (p.needsCode && p.code) L.push("\x60\x60\x60", p.code, "\x60\x60\x60");
+  else L.push("  " + (p.codeNote || "Este paso no necesita código."));
+  L.push("🧰 Herramientas:");
+  (p.tools || []).forEach((t) => L.push("  • " + t.name + (t.why ? " — " + t.why : "")));
+}
+
+export function kitToText(c) {
+  const k = c && c.kit;
+  if (!k) return "";
+  const L = ["🧰 Prompts, códigos y herramientas del proceso" + (k.source === "local" ? " (sin IA)" : "")];
+  for (const s of k.steps || []) {
+    L.push("", (s.n) + ". " + s.text);
+    kitPartText(s, L);
+  }
+  if (k.summary) {
+    L.push("", "📦 Resumen de todo el camino");
+    kitPartText(k.summary, L);
+  }
   return L.join("\n");
 }
 
