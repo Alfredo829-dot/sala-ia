@@ -94,14 +94,14 @@ function labelOf(m) {
   return m.name;
 }
 
-function messageLine(m) {
+function messageLine(m, room = null) {
   let line = `${labelOf(m)}: ${m.text || ""}`;
   if (m.role === "user" && (m.image || m.imageDropped)) {
     line = `${labelOf(m)}: [📷 mandó una imagen${m.text ? " con el mensaje" : " sin texto"}]${m.text ? " " + m.text : ""}`;
   }
   if (m.role === "agent" && Array.isArray(m.deliverables) && m.deliverables.length) {
     for (const id of m.deliverables) {
-      const d = (room.deliverables || []).find((x) => x.id === id);
+      const d = ((room && room.deliverables) || []).find((x) => x.id === id);
       if (d) line += `\n   📦 Entregable "${d.title}":\n${String(d.content).slice(0, 1500)}`;
     }
   }
@@ -230,7 +230,7 @@ export function buildPrompts(room, speaker) {
 
   refreshLocalSummary(room);
   const recent = room.messages.slice(-WINDOW);
-  const transcript = recent.map(messageLine).join("\n\n");
+  const transcript = recent.map((m) => messageLine(m, room)).join("\n\n");
   const lastContent = lastContentMessage(room);
 
   const parts = [`Tema: "${topic}".`];
@@ -529,7 +529,7 @@ export const HYBRID_SPEAKER = { id: "__hybrid__", name: "Mente Híbrida", emoji:
 function hybridContext(room) {
   const topic = (room.topic || "").trim() || "un tema libre";
   refreshLocalSummary(room);
-  const transcript = room.messages.slice(-WINDOW).map(messageLine).join("\n\n");
+  const transcript = room.messages.slice(-WINDOW).map((m) => messageLine(m, room)).join("\n\n");
   const lastContent = lastContentMessage(room);
   const imgs = recentImages(room);
   const parts = [`Tema: "${topic}".`];
