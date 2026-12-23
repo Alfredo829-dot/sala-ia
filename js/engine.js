@@ -105,6 +105,9 @@ function messageLine(m, room = null) {
       if (d) line += `\n   📦 Entregable "${d.title}":\n${String(d.content).slice(0, 1500)}`;
     }
   }
+  if (m.gallery && Array.isArray(m.gallery.images) && m.gallery.images.length) {
+    line += `\n   🎨 [generó ${m.gallery.images.length} imagen(es) en Perchance: "${m.gallery.query}" — la primera va adjunta para que la veas y comentes]`;
+  }
   if (m.role === "agent" && Array.isArray(m.tools) && m.tools.length) {
     const notes = m.tools.map((t) => (t.type === "buscar" ? `🔍 buscó "${t.query}"` : t.label) + (t.detail ? ": " + t.detail : ""));
     line += `\n   (${notes.join(" · ")})`;
@@ -130,8 +133,15 @@ function refreshLocalSummary(room) {
 
 /** Imágenes recientes de Alfredo (máx. 2) que todos los agentes deben ver. */
 export function recentImages(room) {
-  const recent = room.messages.slice(-IMAGE_CONTEXT).filter((m) => m.role === "user" && m.image);
-  return recent.slice(-2);
+  const out = [];
+  for (const m of room.messages.slice(-IMAGE_CONTEXT)) {
+    if (m.role === "user" && m.image) out.push(m);
+    // La imagen generada se les devuelve a los agentes: la ven en su siguiente turno
+    else if (m.gallery && Array.isArray(m.gallery.images) && m.gallery.images.length) {
+      out.push({ ...m, image: m.gallery.images[0].url, generated: true, galleryQuery: m.gallery.query });
+    }
+  }
+  return out.slice(-2);
 }
 
 function toolsInstructions(enabled, autonomous = false) {
@@ -317,8 +327,8 @@ export function buildPrompts(room, speaker) {
   if (imgs.length) {
     parts.push(
       imgs.length === 1
-        ? "📷 Alfredo mandó una imagen (adjunta). Obsérvala y habla de lo que ves en ella."
-        : `📷 Alfredo mandó ${imgs.length} imágenes (adjuntas, en orden). Obsérvalas y habla de lo que ves en ellas.`
+        ? "📷 Hay una imagen adjunta (la mandó Alfredo o la generó un agente en Perchance y se les devuelve para que la vean). Obsérvala y habla de lo que ves en ella."
+        : `📷 Hay ${imgs.length} imágenes adjuntas en orden (de Alfredo o generadas en Perchance y devueltas a la sala). Obsérvalas y habla de lo que ves en ellas.`
     );
   }
 
