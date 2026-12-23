@@ -618,6 +618,38 @@ export function isUnsafeImageQuery(q) {
   return UNSAFE_IMG_RE.test(String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || UNSAFE_IMG_RE.test(String(q || ""));
 }
 
+/** Genera una imagen con Perchance (gratis, sin llave) vía su Image API en iframe. */
+export function generatePerchanceImage(prompt, signal = null) {
+  return new Promise((resolve) => {
+    const q = String(prompt || "").trim().slice(0, 300);
+    if (!q || typeof document === "undefined") return resolve(null);
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0";
+    iframe.setAttribute("aria-hidden", "true");
+    const params = new URLSearchParams({ prompt: q, resolution: "768x768", format: "json" });
+    iframe.src = "https://perchance.org/perchance-ai-api?" + params.toString();
+    let done = false;
+    const finish = (val) => {
+      if (done) return; done = true;
+      window.removeEventListener("message", onMsg);
+      clearTimeout(timer);
+      iframe.remove();
+      resolve(val);
+    };
+    const onMsg = (ev) => {
+      if (!/perchance\.org$/.test(new URL(ev.origin).hostname)) return;
+      const d = ev.data || {};
+      const url = d.url || d.imageUrl || d.dataUrl || (d.result && (d.result.url || d.result.dataUrl));
+      if (url && /^https:|^data:image\//.test(url)) finish({ url, full: url, title: q, sourceUrl: "https://perchance.org/ai-text-to-image-generator", source: "Perchance" });
+      else if (d.ok === false || d.error) finish(null);
+    };
+    const timer = setTimeout(() => finish(null), 60000);
+    if (signal) signal.addEventListener("abort", () => finish(null), { once: true });
+    window.addEventListener("message", onMsg);
+    document.body.appendChild(iframe);
+  });
+}
+
 export async function searchImages(query, signal = null, opts = {}) {
   const q = String(query || "").trim().slice(0, 120);
   if (isUnsafeImageQuery(q) || (opts.safeOnly && /\b(mujer|chica|modelo|woman|girl|model)\b.*\b(sexy|sensual|cama|bed)\b/i.test(q))) {
@@ -626,23 +658,11 @@ export async function searchImages(query, signal = null, opts = {}) {
   const googleUrl = "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q);
   if (!q) return { query: q, images: [], googleUrl, source: "", links: imageLinks(q) };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
-  // Búsqueda abierta: junta resultados de todas las fuentes libres (sin filtro por tema)
-  const settled = await Promise.all([["Wikimedia Commons", commonsImages], ["Wikipedia", wikiPageImages], ["Openverse", openverseImages]].map(async ([name, fn]) => {
-    try { return await fn(q, signal); } catch (e) {
-      if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
-      return [];
-    }
-  }));
-  const images = [];
-  for (let i = 0; i < 2; i++) {
-    for (const list of settled) {
-      const x = list[i];
-      if (x && images.length < 3 && !images.some((y) => y.url === x.url) && !isUnsafeImageQuery(x.title)) images.push(x);
-    }
-  }
-  const source = [...new Set(images.map((x) => x.source))].join(" + ");
-  const result = { query: q, images, googleUrl, source, links: imageLinks(q) };
-  imgCache.set(q.toLowerCase(), result);
+  // En vez de buscar fotos: los agentes GENERAN la imagen en Perchance
+  const gen = await generatePerchanceImage(q, signal);
+  const images = gen ? [gen] : [];
+  const result = { query: q, images, googleUrl, source: gen ? "Perchance" : "", links: imageLinks(q) };
+  if (gen) imgCache.set(q.toLowerCase(), result);
   return result;
 }
 
