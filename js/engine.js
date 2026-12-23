@@ -215,6 +215,31 @@ function smartBuffer(messages, cynicism01) {
   return kept.length ? kept : messages.slice(-4);
 }
 
+// Validador de intención (tercera propuesta del Taller, de Python a JS):
+// entropía de Shannon por carácter. Texto en bucle o sopa de símbolos
+// tiene entropía anormal; con el slider alto el filtro es más estricto.
+function calculateEntropy(text) {
+  const t = String(text || "");
+  if (!t.length) return 0;
+  const freq = {};
+  for (const ch of t) freq[ch] = (freq[ch] || 0) + 1;
+  let h = 0;
+  for (const k in freq) { const p = freq[k] / t.length; h -= p * Math.log2(p); }
+  return h;
+}
+function filterIntent(rawInput, personalitySlider) {
+  const t = String(rawInput || "").trim();
+  if (!t) return null;
+  if (t.includes("```")) return t; // el código del Taller no se filtra
+  const noiseThreshold = 0.8 - (personalitySlider * 0.5); // 0.8 → 0.3
+  const entropy = calculateEntropy(t);
+  const symbolRatio = (t.match(/[^\p{L}\p{N}\s.,;:!?¿¡'"]/gu) || []).length / t.length;
+  const repetitive = entropy < 1.2 + noiseThreshold; // bucle / alucinación repetida
+  const symbolSoup = symbolRatio > 0.45 + noiseThreshold * 0.3;
+  if (t.length > 40 && (repetitive || symbolSoup)) return null;
+  return t;
+}
+
 export function buildPrompts(room, speaker) {
   const mode = MODES[room.mode] || MODES.libre;
   const len = LENGTHS[room.length] || LENGTHS.medio;
@@ -513,7 +538,9 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
   const evo = extractEvoTags(text);
   text = evo.clean;
   const imgQuery = tools ? findImgTag(text) : null;
-  const applied = applyLocalTools(room, speaker, tidyReply(text, speaker, room), tools);
+  const slider01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
+  const cleanText = filterIntent(tidyReply(text, speaker, room), slider01) ?? tidyReply(text, speaker, room).slice(0, 280);
+  const applied = applyLocalTools(room, speaker, cleanText, tools);
   let finalText = applied.text;
   // quitar cualquier BUSCAR o ENTREGABLE sobrante
   finalText = extractEvoTags(extractTags(extractDeliverables(finalText).clean).clean).clean;
