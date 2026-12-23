@@ -1948,7 +1948,7 @@ function appSettingsHtml() {
     <div class="card"><h3>📲 Instalar como app</h3>
       <button class="btn install-pwa-btn" data-action="install-pwa">📲 Instalar</button>
       <p class="help">Si no aparece: en Chrome toca ⋮ → Instalar app.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.1</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.2</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
