@@ -1535,7 +1535,7 @@ function imageLinksFor(g) {
 function galleryHtml(m) {
   const g = m.gallery;
   if (!g) return "";
-  const imgs = (g.images || []).filter((x) => /^https:/.test(x.url || "")).slice(0, 3);
+  const imgs = (g.images || []).filter((x) => /^https:|^data:image\//.test(x.url || "")).slice(0, 4);
   const gUrl = /^https:\/\/www\.google\.com\//.test(g.googleUrl || "") ? g.googleUrl : "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(g.query || "");
   return `<div class="img-gallery">
     ${imgs.length ? `<div class="img-strip">${imgs.map((x) => `<figure class="gal-item"><img src="${esc(x.url)}" data-full="${esc(x.full || x.url)}" alt="${esc(x.title || g.query)}" title="${esc(x.title || "")}" data-action="view-gallery" loading="lazy" referrerpolicy="no-referrer"><figcaption>${esc(String(x.title || "").slice(0, 40))}</figcaption></figure>`).join("")}</div>` : `<div class="small muted">🎨 Perchance no devolvió imagen para "${esc(g.query)}".</div>`}
@@ -1952,7 +1952,7 @@ function appSettingsHtml() {
     <div class="card"><h3>🪞 Autoevaluación de la casa</h3>
       <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
       <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.14</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.15</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2356,7 +2356,7 @@ document.addEventListener("click", (e) => {
       if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
       if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
       if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
-      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.14</h3>
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.15</h3>
         <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
         <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
         <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>

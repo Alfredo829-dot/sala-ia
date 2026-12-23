@@ -612,7 +612,7 @@ async function openverseImages(q, signal) {
 }
 
 /** Busca 1–2 imágenes reales relacionadas. Siempre incluye el link a Google Imágenes. */
-const UNSAFE_IMG_RE = /\b(desnud\w*|nud[ea]s?|nudity|sex[oy]?|sexual\w*|porn\w*|er[oó]tic\w*|xxx|hentai|nsfw|lencer[ií]a|lingerie|topless|bikini|playboy|tetas|nalgas|calcin\w*|encuer\w*|foll\w*|cog(?:er|ida)|culo|pene|vagina|sensual|seduc\w*|hot girl|chicas? hot|niñ[oa]s? desnud\w*|child porn\w*|cp infantil|lolicon|jailbait|drogas? ilegales)\b/i;
+const UNSAFE_IMG_RE = /\b(niñ[oa]s?|menor(es)? de edad|child|kid|teen|lolicon|jailbait|child porn\w*|cp infantil|sin consentimiento|non-?consensual|violaci[oó]n|rape)\b/i;
 
 export function isUnsafeImageQuery(q) {
   return UNSAFE_IMG_RE.test(String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || UNSAFE_IMG_RE.test(String(q || ""));
@@ -626,7 +626,7 @@ export function generatePerchanceImage(prompt, signal = null) {
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0";
     iframe.setAttribute("aria-hidden", "true");
-    const params = new URLSearchParams({ prompt: q, resolution: "768x768", format: "json" });
+    const params = new URLSearchParams({ prompt: q + ", casual photo, natural lighting, candid snapshot", resolution: "768x768", format: "json" });
     iframe.src = "https://perchance.org/perchance-ai-api?" + params.toString();
     let done = false;
     const finish = (val) => {
@@ -652,15 +652,16 @@ export function generatePerchanceImage(prompt, signal = null) {
 
 export async function searchImages(query, signal = null, opts = {}) {
   const q = String(query || "").trim().slice(0, 120);
-  if (isUnsafeImageQuery(q) || (opts.safeOnly && /\b(mujer|chica|modelo|woman|girl|model)\b.*\b(sexy|sensual|cama|bed)\b/i.test(q))) {
+  if (isUnsafeImageQuery(q)) {
     return { query: q, images: [], googleUrl: "", source: "", blocked: true, links: [] };
   }
   const googleUrl = "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q);
   if (!q) return { query: q, images: [], googleUrl, source: "", links: imageLinks(q) };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
   // En vez de buscar fotos: los agentes GENERAN la imagen en Perchance
-  const gen = await generatePerchanceImage(q, signal);
-  const images = gen ? [gen] : [];
+  const gens = await Promise.all([0, 1, 2, 3].map(() => generatePerchanceImage(q, signal)));
+  const images = gens.filter(Boolean);
+  const gen = images[0];
   const result = { query: q, images, googleUrl, source: gen ? "Perchance" : "", links: imageLinks(q) };
   if (gen) imgCache.set(q.toLowerCase(), result);
   return result;
