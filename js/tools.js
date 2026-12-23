@@ -649,7 +649,7 @@ export function generatePerchanceImage(prompt, signal = null) {
       if (url && /^https:|^data:image\//.test(url)) finish({ url, full: url, title: q, sourceUrl: "https://perchance.org/ai-text-to-image-generator", source: "Perchance" });
       else if (d.ok === false || d.error) finish(null);
     };
-    const timer = setTimeout(() => finish(null), 60000);
+    const timer = setTimeout(() => finish(null), 30000);
     if (signal) signal.addEventListener("abort", () => finish(null), { once: true });
     window.addEventListener("message", onMsg);
     document.body.appendChild(iframe);
@@ -665,10 +665,20 @@ export async function searchImages(query, signal = null, opts = {}) {
   if (!q) return { query: q, images: [], googleUrl, source: "", links: imageLinks(q) };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
   // En vez de buscar fotos: los agentes GENERAN la imagen en Perchance
-  const gens = await Promise.all([0, 1, 2, 3].map(() => generatePerchanceImage(q, signal)));
-  const images = gens.filter(Boolean);
+  let gens = await Promise.all([0, 1, 2, 3].map(() => generatePerchanceImage(q, signal)));
+  let images = gens.filter(Boolean);
+  if (!images.length) {
+    // Respaldo de la casa: generador propio (pollinations) que sí devuelve la imagen directo
+    const full = q + ", casual photo, natural lighting, candid snapshot, anatomically correct, correct hands with five fingers, symmetrical face, sharp focus";
+    const neg = "deformed, bad anatomy, bad hands, extra fingers, extra limbs, mutated, blurry, distorted face, watermark, text";
+    images = [0, 1, 2, 3].map(() => {
+      const seed = Math.floor(Math.random() * 1e9);
+      const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(full) + "?width=768&height=768&seed=" + seed + "&nologo=true&negative=" + encodeURIComponent(neg);
+      return { url, full: url, title: q, sourceUrl: "./generador.html", source: "Generador de la casa" };
+    });
+  }
   const gen = images[0];
-  const result = { query: q, images, googleUrl, source: gen ? "Perchance" : "", links: imageLinks(q) };
+  const result = { query: q, images, googleUrl, source: images.length ? images[0].source : "", links: imageLinks(q) };
   if (gen) imgCache.set(q.toLowerCase(), result);
   return result;
 }
