@@ -31,6 +31,8 @@ check("slider de cinismo", () => must(ui.includes("ag-cynicism") && engine.inclu
 check("smartBuffer de contexto", () => must(engine.includes("function smartBuffer"), "falta smartBuffer"));
 check("validador de intención", () => must(engine.includes("function filterIntent") && engine.includes("function calculateEntropy"), "falta filterIntent"));
 check("sin room is not defined", () => must(engine.includes("function messageLine(m, room"), "messageLine sin room (bug viejo)"));
+check("memoria viva de agentes", () => must(read("js/store.js").includes("rememberAgentMemory") && engine.includes("MEMORIA VIVA"), "falta memoria viva"));
+check("autoevaluación de la casa", () => must(ui.includes("self-eval") && ui.includes("Autoevaluación"), "falta autoevaluación"));
 check("El Camino presente", () => must(existsSync(join(root, "js/camino.js")), "falta js/camino.js"));
 
 // 3) Consistencia: versión de la UI == caché del service worker

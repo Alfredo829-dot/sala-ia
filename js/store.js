@@ -214,3 +214,32 @@ export function roomToText(room, markdown = true) {
   }
   return lines.join("\n");
 }
+
+/* 🧠 Memoria viva de agentes: cada agente recuerda entre salas y sesiones.
+   Vive en su propia llave local; no toca el estado ni el respaldo de salas. */
+const AGENT_MEMORY_KEY = "sala-ia-agent-memory-v1";
+export function recallAgentMemory(name) {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    const list = all[String(name || "").toUpperCase()];
+    return Array.isArray(list) ? list.slice(-8) : [];
+  } catch { return []; }
+}
+export function rememberAgentMemory(name, note) {
+  const clean = String(note || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  if (!clean) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    const key = String(name || "").toUpperCase();
+    const list = Array.isArray(all[key]) ? all[key] : [];
+    if (!list.includes(clean)) list.push(clean);
+    all[key] = list.slice(-30);
+    localStorage.setItem(AGENT_MEMORY_KEY, JSON.stringify(all));
+  } catch { /* sin espacio: la memoria viva es un extra, nunca rompe la sala */ }
+}
+export function agentMemoryStats() {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    return Object.entries(all).map(([name, list]) => ({ name, notes: Array.isArray(list) ? list.length : 0 }));
+  } catch { return []; }
+}

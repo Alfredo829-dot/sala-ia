@@ -1,7 +1,7 @@
 // Sala IA v3.1 — Motor de conversación continua entre agentes, con herramientas e imágenes.
 import { generateCompletion } from "./api.js";
 import { MODES, LENGTHS } from "./templates.js";
-import { uid } from "./store.js";
+import { uid, recallAgentMemory, rememberAgentMemory } from "./store.js";
 import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
@@ -253,6 +253,8 @@ export function buildPrompts(room, speaker) {
     `Personalidad: ${speaker.personality || "Adulto conversador con opinión propia."}`,
     speaker.stance ? `Postura / enfoque: ${speaker.stance}` : "",
     cynicismInstruction(speaker),
+    (() => { const mem = recallAgentMemory(speaker.name); return mem.length ? "🧠 TU MEMORIA VIVA (lo que aprendiste en otras salas; úsalo, no lo repitas tal cual):\n" + mem.map((n) => "- " + n).join("\n") : ""; })(),
+    "Si aprendes algo que vale la pena recordar para siempre, ciérralo con [[MEMORIA: nota corta]] y se guardará en tu memoria viva.",
     `Tema de la sala: "${topic}".`,
     mode.instruction,
     others.length
@@ -537,6 +539,8 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
 
   const evo = extractEvoTags(text);
   text = evo.clean;
+  for (const m of text.matchAll(/\[\[MEMORIA:\s*([^\]]+)\]\]/gi)) rememberAgentMemory(speaker.name, m[1]);
+  text = text.replace(/\[\[MEMORIA:[^\]]+\]\]/gi, "").trim();
   const imgQuery = tools ? findImgTag(text) : null;
   const slider01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
   const cleanText = filterIntent(tidyReply(text, speaker, room), slider01) ?? tidyReply(text, speaker, room).slice(0, 280);
@@ -545,6 +549,7 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
   // quitar cualquier BUSCAR o ENTREGABLE sobrante
   finalText = extractEvoTags(extractTags(extractDeliverables(finalText).clean).clean).clean;
   const dels = applied.deliverables || [];
+  for (const d of dels) rememberAgentMemory(speaker.name, "Entregué «" + (d.title || "entregable") + "» en la sala " + (room.name || "") + " sobre: " + String(room.topic || "").slice(0, 80));
   const msg = {
     id: uid("m"),
     role: "agent",
@@ -724,6 +729,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
   const evoH = extractEvoTags(applied.text);
   const finalText = extractTags(extractDeliverables(evoH.clean).clean).clean;
   const dels = applied.deliverables || [];
+  for (const d of dels) rememberAgentMemory(speaker.name, "Entregué «" + (d.title || "entregable") + "» en la sala " + (room.name || "") + " sobre: " + String(room.topic || "").slice(0, 80));
   const dH = currentDecision && currentDecision.roomId === room.id ? currentDecision : planTurn(room, null);
   const hmsg = {
     id: uid("m"),

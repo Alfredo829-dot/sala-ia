@@ -252,7 +252,7 @@ export const ROOM_PRESETS = {
     desc: "2 agentes que hablan en puro código: uno genera, el otro analiza y mejora. Sin plática, sin atorarse.",
     mode: "libertad",
     length: "largo",
-    topic: "SOLO CÓDIGO para mejorar el mismo sitio Sala IA (HTML/CSS/JS, módulos ES, sin compilación). Archivos: index.html, css/styles.css, js/ui.js, js/engine.js, js/templates.js, js/store.js, js/tools.js, js/evolution.js, js/seeds.js, js/ensayo.js, js/camino.js, sw.js. Cada turno: analiza el código anterior, mejóralo y avanza a otra cosa. Prohibido atorarse en lo mismo.",
+    topic: "SOLO CÓDIGO para mejorar el mismo sitio Sala IA (HTML/CSS/JS, módulos ES, sin compilación). Archivos: index.html, css/styles.css, js/ui.js, js/engine.js, js/templates.js, js/store.js, js/tools.js, js/evolution.js, js/seeds.js, js/ensayo.js, js/camino.js, sw.js. CRITERIO AUTOPILOT: ataca primero lo que más le duele a la casa, en este orden: 1) errores que rompen salas, 2) memoria y contexto de agentes, 3) anti-atorón y validación, 4) velocidad y cuota de llaves, 5) interfaz. Cada turno: analiza el código anterior, mejóralo y avanza a otra cosa. Prohibido atorarse en lo mismo y prohibido parches tibios: si no hace más potente a Sala IA, no lo propongas.",
     agents: [
       {
         name: "GENERADOR",

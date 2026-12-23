@@ -4,7 +4,7 @@ import {
 } from "./api.js";
 import {
   loadState, saveState, getActiveRoom, createRoomFromPreset, newAgentFrom, trimRoom,
-  exportBackup, importBackup, roomToText, uid, MAX_AGENTS
+  exportBackup, importBackup, roomToText, uid, MAX_AGENTS, agentMemoryStats
 } from "./store.js";
 import { ROOM_PRESETS, MODES, LENGTHS, DELAYS, STARTER_TOPICS, AGENT_COLORS, AGENT_EMOJIS } from "./templates.js";
 import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER, planTurn } from "./engine.js";
@@ -1948,7 +1948,10 @@ function appSettingsHtml() {
     <div class="card"><h3>📲 Instalar como app</h3>
       <button class="btn install-pwa-btn" data-action="install-pwa">📲 Instalar</button>
       <p class="help">Si no aparece: en Chrome toca ⋮ → Instalar app.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.8</h3>
+    <div class="card"><h3>🪞 Autoevaluación de la casa</h3>
+      <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
+      <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.9</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2332,6 +2335,27 @@ document.addEventListener("click", (e) => {
   const r = room();
   switch (a) {
     case "close-modal": closeModal(); break;
+    case "self-eval": {
+      const rooms = state.rooms || [];
+      const agents = rooms.flatMap((r) => r.agents || []);
+      const dels = rooms.reduce((n, r) => n + (r.deliverables || []).length, 0);
+      const msgs = rooms.reduce((n, r) => n + (r.messages || []).length, 0);
+      const mem = agentMemoryStats();
+      const keys = countConfiguredKeys();
+      const flojo = [];
+      if (!keys.total) flojo.push("Sin llaves: los agentes no pueden contestar de verdad.");
+      if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
+      if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
+      if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.9</h3>
+        <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
+        <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
+        <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>
+        <p class="small"><b>Qué sigue flojo:</b></p>
+        ${flojo.length ? flojo.map((f) => `<p class="small muted">• ${esc(f)}</p>`).join("") : '<p class="small muted">Nada grave: la casa está completa y trabajando. Siguiente nivel: merge a la principal.</p>'}
+        <div class="modal-actions"><button class="btn btn-primary" data-action="close-modal">Entendido</button></div>`);
+      break;
+    }
     case "close-sheet": closeSheet(); break;
     case "open-home": openSheet("home"); break;
     case "open-create": openSheet("create"); break;
