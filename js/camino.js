@@ -329,11 +329,26 @@ const BASE_SYS = [
   LIMITS
 ].join("\n");
 
+/** Anti-atorón: ¿este paso ya está en la ruta o ya se intentó? (traslape de palabras) */
+function isRepeatStep(c, paso) {
+  const words = (t) => new Set(String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").match(/[a-z0-9]{4,}/g) || []);
+  const a = words(paso);
+  if (!a.size) return false;
+  const prev = [...c.nodes.map((n) => n.text), ...Object.values(c.tried || {}).flat()];
+  return prev.some((t) => {
+    const b = words(t);
+    if (!b.size) return false;
+    let hit = 0; for (const w of a) if (b.has(w)) hit++;
+    return hit / Math.min(a.size, b.size) > 0.6;
+  });
+}
+
 /** Propone el siguiente paso desde el punto actual de la ruta. */
 async function nextStep(c, signal) {
   const idx = c.nodes.length - 1;
   const sys = BASE_SYS + "\n" + [
     "Propón UN solo siguiente paso concreto desde donde va la ruta ahorita, que acerque a la meta.",
+    "ANTI-ATORÓN: prohibido repetir un paso que ya está en la ruta o que ya se intentó, aunque lo redactes con otras palabras. Cada paso debe ser una acción NUEVA y distinta; si el único paso que se te ocurre ya está en la ruta, responde estado bloqueado.",
     "Si desde ese punto ya no se puede avanzar hacia la meta (callejón sin salida), dilo con estado 'bloqueado'.",
     "Si la ruta ya llegó a la meta, usa estado 'llegado'.",
     "Si la meta cruza los límites, usa estado 'rechazado'.",
@@ -447,7 +462,7 @@ export async function runCamino(c, { signal = null, onUpdate = () => {} } = {}) 
           break;
         }
       }
-      if (estado === "avanza" && clean(j.paso)) {
+      if (estado === "avanza" && clean(j.paso) && !isRepeatStep(c, clean(j.paso, 600))) {
         const paso = clean(j.paso, 600);
         const ch = normChances(j.chances, c);
         c.nodes.push({ text: paso, origin: "avance", chances: ch });
