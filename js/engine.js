@@ -20,7 +20,7 @@ const HUMAN_VOICE = [
 const ADULT21_RULES = [
   "MODO 🔞 +21 (SOLO TEXTO): todos los personajes son adultos de 21 años o más, y se confirma que nadie es menor ni parece menor. Plática adulta consensuada entre adultos: atrevida, coqueta, madura, sin pena y natural, en español mexicano, sin sermones mojigatos ni avisos robóticos.",
   "LÍMITES OBLIGATORIOS (nunca se cruzan): nada que involucre menores o apariencia juvenil/infantil; nada sin consentimiento, forzado o con personas reales/famosos; nada de daño grave real, violencia sexual ni actos ilegales. Si algo cruza esos límites, cambia de tema con naturalidad.",
-  "Solo texto: nunca pidas ni describas imágenes sexuales; [[IMG: ...]] solo para cosas no sexuales.",
+  "Solo texto.",
   "Si Alfredo escribe 'para', 'para ya' o 'detente', se corta y se baja el tono de inmediato."
 ].join("\n");
 
@@ -152,7 +152,6 @@ function toolsInstructions(enabled, autonomous = false) {
     "- Para buscar un dato real, cifra, noticia o hecho: escribe [[BUSCAR: consulta corta]] AL PRINCIPIO de tu respuesta. Recibirás resultados reales y luego das tu intervención.",
     "- Para ENTRAR a una página web pública y leerla (una noticia, un artículo, una ficha, la página que mencione Alfredo): escribe [[WEB: https://direccion-completa]] AL PRINCIPIO de tu respuesta. Recibirás el texto real de la página y luego das tu intervención citando lo que leíste. Solo páginas públicas, nada con login.",
     "- Para una cuenta exacta: [[CALC: expresión]] (ej. [[CALC: 1500 * 12]]).",
-    "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno; úsala seguido cuando el tema sea visual (lugares, objetos, estilos, comida, carros, arte, memes, referencias) para que la plática traiga imágenes de Google/Pinterest relacionadas; no la fuerces si el tema es puro texto o código.",
     "- Para dejar una conclusión o idea clave en la pizarra compartida: [[NOTA: idea breve]].",
     "- Para registrar tu postura en una votación: [[VOTO: opción]] (ej. [[VOTO: emprender]]).",
     "- Si el tema pide elegir entre opciones, si Alfredo pide votar, o si ya hay votos en la pizarra, registra tu postura con [[VOTO: opción]] usando una opción corta.",
@@ -579,7 +578,7 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
   text = evo.clean;
   for (const m of text.matchAll(/\[\[MEMORIA:\s*([^\]]+)\]\]/gi)) rememberAgentMemory(speaker.name, m[1]);
   text = text.replace(/\[\[MEMORIA:[^\]]+\]\]/gi, "").trim();
-  const imgQuery = tools ? findImgTag(text) : null;
+  const imgQuery = null; // imágenes de agentes desactivadas por Alfredo
   const slider01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
   const cleanText = filterIntent(tidyReply(text, speaker, room), slider01) ?? tidyReply(text, speaker, room).slice(0, 280);
   const applied = applyLocalTools(room, speaker, cleanText, tools);
@@ -762,7 +761,7 @@ export async function runHybridTurn(room, signal, onStatus = null) {
       text = draft;
     }
   }
-  const imgQueryH = tools ? findImgTag(text) : null;
+  const imgQueryH = null;
   const applied = applyLocalTools(room, HYBRID_SPEAKER, tidyReply(text, HYBRID_SPEAKER, room), tools);
   const evoH = extractEvoTags(applied.text);
   const finalText = extractTags(extractDeliverables(evoH.clean).clean).clean;
