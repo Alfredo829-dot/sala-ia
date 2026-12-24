@@ -746,25 +746,63 @@ export function compactarTexto(text, maxWords = 1500) {
   return picked.sort((a, b) => a.i - b.i).map((x) => x.s).join(" ");
 }
 
+export function tipoDeUrl(u) {
+  if (/github\.com\/[^/]+\/[^/]+/.test(u)) return "github";
+  if (/youtube\.com|youtu\.be/.test(u)) return "video-youtube";
+  if (/tiktok\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|threads\.net/.test(u)) return "red-social";
+  if (/\.(mp4|webm|mov)(\?|$)/i.test(u)) return "video";
+  if (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(u)) return "imagen";
+  return "pagina";
+}
+
+async function recolectarGithub(u, signal) {
+  const m = /github\.com\/([^/]+)\/([^/#?]+)/.exec(u);
+  if (!m) return null;
+  const repo = m[1] + "/" + m[2].replace(/\.git$/, "");
+  const parts = ["REPO DE GITHUB: " + repo];
+  try {
+    const info = await (await fetch("https://api.github.com/repos/" + repo, { signal })).json();
+    if (info.description) parts.push("Descripción: " + info.description);
+    if (info.language) parts.push("Lenguaje principal: " + info.language + " · ⭐ " + (info.stargazers_count || 0) + " · rama: " + (info.default_branch || "main"));
+    const tree = await (await fetch("https://api.github.com/repos/" + repo + "/git/trees/" + (info.default_branch || "main") + "?recursive=1", { signal })).json();
+    const files = (tree.tree || []).filter((t) => t.type === "blob").map((t) => t.path).slice(0, 120);
+    if (files.length) parts.push("Archivos del repo:\n" + files.join("\n"));
+  } catch (e) { if (signal?.aborted) throw e; }
+  try {
+    const readme = await (await fetch("https://raw.githubusercontent.com/" + repo + "/HEAD/README.md", { signal })).text();
+    if (readme && !/404/.test(readme.slice(0, 20))) parts.push("README:\n" + readme.slice(0, 12000));
+  } catch (e) { if (signal?.aborted) throw e; }
+  return parts.length > 1 ? { ok: true, text: parts.join("\n\n"), title: repo, via: "github", tipo: "github" } : null;
+}
+
 export async function recolectarUrl(url, signal = null) {
   const u = String(url || "").trim();
   if (!/^https?:\/\//i.test(u)) return { ok: false, text: "", title: "", error: "URL no válida" };
-  // 1) fetch directo + DOMParser: solo títulos, párrafos y listas
+  const tipo = tipoDeUrl(u);
+  if (tipo === "github") { const g = await recolectarGithub(u, signal); if (g) return g; }
+  if (tipo === "imagen") return { ok: true, text: "IMAGEN directa: " + u + "\nAnaliza la imagen adjunta en la sala: qué se ve, qué programa o idea muestra, cómo está hecho y qué se puede aprender/aplicar.", title: u, via: "imagen", tipo, image: u };
+  if (tipo === "video") return { ok: true, text: "VIDEO directo: " + u + "\nNo se puede ver el video completo sin gastar mucho; analiza por el nombre, la página que lo contiene y pide a Alfredo capturas clave si hace falta el detalle cuadro por cuadro.", title: u, via: "video", tipo };
+  // fetch directo + DOMParser: texto útil + metadatos (video, redes, imágenes)
   try {
     const res = await fetch(u, { signal });
     if (res.ok) {
       const html = await res.text();
       const doc = new DOMParser().parseFromString(html, "text/html");
+      const meta = (sel) => doc.querySelector(sel)?.getAttribute("content")?.trim() || "";
+      const title = meta('meta[property="og:title"]') || (doc.querySelector("title")?.textContent || "").trim();
+      const desc = meta('meta[property="og:description"]') || meta('meta[name="description"]');
+      const ogImage = meta('meta[property="og:image"]');
+      const ogVideo = meta('meta[property="og:video"]') || meta('meta[property="og:video:url"]');
       doc.querySelectorAll("script,style,nav,header,footer,aside,form,iframe,noscript").forEach((el) => el.remove());
-      const title = (doc.querySelector("title")?.textContent || "").trim();
-      const parts = [...doc.querySelectorAll("h1,h2,h3,p,li")].map((el) => el.textContent.replace(/\s+/g, " ").trim()).filter((t) => t.length > 30);
-      const text = [...new Set(parts)].join("\n");
-      if (text.length > 200) return { ok: true, text, title, via: "directo" };
+      const parts = [...doc.querySelectorAll("h1,h2,h3,p,li,figcaption,blockquote")].map((el) => el.textContent.replace(/\s+/g, " ").trim()).filter((t) => t.length > 30);
+      const alts = [...doc.querySelectorAll("img[alt]")].map((el) => el.getAttribute("alt").trim()).filter((t) => t.length > 15).slice(0, 20);
+      const head = ["TIPO: " + tipo, title && "Título: " + title, desc && "Descripción: " + desc, ogVideo && "Video: " + ogVideo, alts.length && "Imágenes (alt): " + alts.join(" | ")].filter(Boolean).join("\n");
+      const text = head + "\n\n" + [...new Set(parts)].join("\n");
+      if (text.length > 200) return { ok: true, text, title, via: "directo", tipo, image: ogImage || "" };
     }
   } catch (e) { if (signal?.aborted) throw e; }
-  // 2) lector libre de respaldo (web sin restricción, sin filtros de contenido)
   const page = await fetchPage(u, signal);
-  if (page.ok) return { ok: true, text: page.text, title: u, via: "lector" };
+  if (page.ok) return { ok: true, text: "TIPO: " + tipo + "\n\n" + page.text, title: u, via: "lector", tipo };
   return { ok: false, text: "", title: "", error: page.text || "No se pudo recolectar" };
 }
 
