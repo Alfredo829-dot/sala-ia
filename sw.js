@@ -1,5 +1,5 @@
 // Sala IA — Service Worker (PWA)
-const CACHE_NAME = "sala-ia-v4.9.19";
+const CACHE_NAME = "sala-ia-v4.9.20";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
