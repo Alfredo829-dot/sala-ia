@@ -12,7 +12,7 @@ import {
   getEvolution, LEVELS, levelLabel, getOps, modelTable, costSummary, CAP_LABEL, genomeList, architectureCompare,
   applyProposal, discardProposal, revertToVersion, saveVersion, addProposal, recordUserIntervention, noteTurnError, omegaView
 } from "./evolution.js";
-import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks } from "./tools.js";
+import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks, recolectarUrl, compactarTexto, archivoGuardar, archivoListar } from "./tools.js";
 import {
   openViewer, compressWithLib, snapshotImages, backupImagesToIdb, restoreImagesFromIdb, pruneIdbImages, idbImageStats,
   searchHistory, renderMarkdownSafe, shareText, shareFile
@@ -1876,6 +1876,9 @@ function salaSettingsHtml() {
     </div><span class="help">Toca un agente arriba de la conversación para darle la palabra.</span></div>
     <div class="card"><div class="switch-row"><div><h3 style="margin:0">🛠️ Herramientas</h3><span class="help">Buscar en internet, calculadora, pizarra y votos.</span></div>
       <button class="switch ${on ? "on" : ""}" data-action="toggle-tools" aria-label="Herramientas"></button></div></div>
+    <div class="card"><h3>🕷️ Recolector web libre</h3>
+      <p class="small muted">Pega una URL: recolecta solo el texto útil, lo compacta en tu cel (cero tokens), un solo agente lo analiza y queda guardado en tu archivo local. Sin filtros.</p>
+      <button class="btn btn-full" data-action="open-recolector">🕷️ Recolectar una página</button></div>
     `;
 }
 
@@ -1953,7 +1956,7 @@ function appSettingsHtml() {
       <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
       <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
     <div class="card"><h3>🎨 Generador de imágenes de la casa</h3><p class="small muted">Hecho por nosotros: Casual Photo, Square, 4 imágenes, sin filtro PG-13 y anti-deformaciones.</p><a class="btn" href="./generador.html" target="_blank" rel="noopener">🎨 Abrir generador</a></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.20</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.21</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2345,6 +2348,34 @@ document.addEventListener("click", (e) => {
       closeModal();
       break;
     }
+    case "open-recolector": {
+      const arch = archivoListar();
+      openModal(`<h3>🕷️ Recolector web libre</h3>
+        <div class="form-group"><label>URL de la página</label><input id="rec-url" class="text-input" placeholder="https://…" /></div>
+        <div class="form-group"><label>Etiquetas (separadas por coma)</label><input id="rec-tags" class="text-input" placeholder="negocio, ideas" /></div>
+        <p class="small muted">Archivo local: ${arch.length} recolecta(s) guardada(s). Los agentes lo consultan antes de gastar tokens.</p>
+        ${arch.slice(0, 5).map((e) => `<p class="small muted">🗄️ ${esc(e.title || e.url)} · ${(e.tags || []).join(", ")}</p>`).join("")}
+        <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button>
+        <button class="btn btn-primary" data-action="run-recolector">🕷️ Recolectar y analizar</button></div>`);
+      break;
+    }
+    case "run-recolector": {
+      const url = ($("#rec-url")?.value || "").trim();
+      const tags = ($("#rec-tags")?.value || "").split(",").map((t) => t.trim()).filter(Boolean);
+      if (!/^https?:\/\//i.test(url)) { toast("Pega una URL válida.", "bad"); break; }
+      closeModal(); closeSheet();
+      toast("🕷️ Recolectando " + url.slice(0, 50) + "…");
+      recolectarUrl(url).then((res) => {
+        if (!res.ok) { toast("⚠️ " + (res.error || "No se pudo recolectar"), "bad"); return; }
+        const compacto = compactarTexto(res.text, 1500);
+        archivoGuardar({ url, title: res.title || url, tags, text: compacto.slice(0, 4000) });
+        const r2 = room();
+        r2.messages.push({ id: uid("m"), role: "user", name: "Alfredo", emoji: "🧑", text: "🕷️ RECOLECTOR — Analiza esto como EL ANALISTA (un solo agente): extrae 1) Idea central, 2) 5 puntos accionables, 3) Oportunidad de negocio oculta, 4) Riesgos. Máximo 300 palabras. Fuente: " + url + "\n\n" + compacto, at: Date.now() });
+        persist(); refreshAll();
+        toast("✅ Recolectado y compactado (" + compacto.split(" ").length + " palabras). Toca ▶ Iniciar y un agente lo analiza.");
+      }).catch((e) => toast("⚠️ " + (e.message || e), "bad"));
+      break;
+    }
     case "self-eval": {
       const rooms = state.rooms || [];
       const agents = rooms.flatMap((r) => r.agents || []);
@@ -2357,7 +2388,7 @@ document.addEventListener("click", (e) => {
       if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
       if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
       if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
-      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.20</h3>
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.21</h3>
         <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
         <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
         <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>

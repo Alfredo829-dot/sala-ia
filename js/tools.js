@@ -127,12 +127,12 @@ function stripHtml(h) {
   return String(h || "").replace(/&{2,}[\d.;&\s]*&{2,}/g, "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#\d+;/g, "").trim();
 }
 
-const STOP = new Set("el la los las de del un una unos unas y o en por para con que qué cual cuál como cómo es son al a su sus se lo mi tu the of and to in on for a an is".split(" "));
+const STOP_RECOLECTOR = new Set("el la los las de del un una unos unas y o en por para con que qué cual cuál como cómo es son al a su sus se lo mi tu the of and to in on for a an is".split(" "));
 function norm(w) {
   return String(w || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9ñ ]/g, " ");
 }
 function keywords(q) {
-  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d{4}$/.test(w) && !GENERIC.has(w));
+  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP_RECOLECTOR.has(w) && !/^\d{4}$/.test(w) && !GENERIC.has(w));
 }
 // Palabras que casi cualquier consulta de datos trae y no distinguen el tema
 const GENERIC = new Set("actual actuales estimada estimado estimadas cuantos cuantas cuanto cuanta numero cifra cifras dato datos hoy actualmente pais mundo".split(" "));
@@ -155,7 +155,7 @@ function guessTitles(query, lang) {
     if (place) out.push(demo + place);
   }
   const caps = []; void String(query).match(/\b[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\b/g) || [];
-  for (const c of caps) if (!STOP.has(norm(c)) && !GENERIC.has(norm(c))) out.push(c);
+  for (const c of caps) if (!STOP_RECOLECTOR.has(norm(c)) && !GENERIC.has(norm(c))) out.push(c);
   return [...new Set(out)].slice(0, 4);
 }
 
@@ -224,7 +224,7 @@ async function wikiSearch(query, lang, signal) {
       if (kws.length > 1) score += matched * matched * 1.5;
       // Penaliza títulos con muchas palabras ajenas a la consulta (ej. "Población migrante de México")
       const kwAll = kws.flatMap(variants);
-      const extra = titleWords.filter((w) => w.length > 2 && !STOP.has(w) && !kwAll.some((k) => w.includes(k) || k.includes(w))).length;
+      const extra = titleWords.filter((w) => w.length > 2 && !STOP_RECOLECTOR.has(w) && !kwAll.some((k) => w.includes(k) || k.includes(w))).length;
       score -= extra * 1.2;
       score -= h.index * 0.1;
       return { title: h.title, extract, score, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}` };
@@ -714,4 +714,78 @@ export async function fetchPage(url, signal = null) {
     clearTimeout(t);
     if (signal) signal.removeEventListener("abort", onA);
   }
+}
+
+/* ============ 🕷️ Recolector + Compactador + Archivista (web libre, sin filtros) ============ */
+const ARCHIVO_KEY = "sala-ia-archivo-v1";
+const STOP_REC = new Set("el la los las un una unos unas de del al a ante bajo cabe con contra desde en entre hacia hasta mediante para por según sin sobre tras y o u e ni que es son se su sus lo le les me te nos mi tu como más mas pero si no ya muy también tambien este esta estos estas ese esa eso esto aquel aquella fue ser han ha he hay era eran está estan están the of and to in is are for on with as by at from an be this that it or".split(" "));
+
+export function compactarTexto(text, maxWords = 1500) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  const words = clean.split(" ");
+  if (words.length <= maxWords) return clean;
+  const freq = {};
+  for (const w of words) {
+    const k = w.toLowerCase().replace(/[^a-záéíóúñü0-9]/gi, "");
+    if (k.length > 3 && !STOP_REC.has(k)) freq[k] = (freq[k] || 0) + 1;
+  }
+  const sentences = clean.match(/[^.!?]+[.!?]+/g) || [clean];
+  const scored = sentences.map((s, i) => {
+    let score = 0;
+    for (const w of s.toLowerCase().split(/\W+/)) if (freq[w]) score += freq[w];
+    return { s: s.trim(), i, score: score / Math.max(1, s.split(" ").length) };
+  });
+  const picked = [];
+  let count = 0;
+  for (const x of [...scored].sort((a, b) => b.score - a.score)) {
+    const n = x.s.split(" ").length;
+    if (count + n > maxWords) continue;
+    picked.push(x); count += n;
+    if (count >= maxWords) break;
+  }
+  return picked.sort((a, b) => a.i - b.i).map((x) => x.s).join(" ");
+}
+
+export async function recolectarUrl(url, signal = null) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return { ok: false, text: "", title: "", error: "URL no válida" };
+  // 1) fetch directo + DOMParser: solo títulos, párrafos y listas
+  try {
+    const res = await fetch(u, { signal });
+    if (res.ok) {
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      doc.querySelectorAll("script,style,nav,header,footer,aside,form,iframe,noscript").forEach((el) => el.remove());
+      const title = (doc.querySelector("title")?.textContent || "").trim();
+      const parts = [...doc.querySelectorAll("h1,h2,h3,p,li")].map((el) => el.textContent.replace(/\s+/g, " ").trim()).filter((t) => t.length > 30);
+      const text = [...new Set(parts)].join("\n");
+      if (text.length > 200) return { ok: true, text, title, via: "directo" };
+    }
+  } catch (e) { if (signal?.aborted) throw e; }
+  // 2) lector libre de respaldo (web sin restricción, sin filtros de contenido)
+  const page = await fetchPage(u, signal);
+  if (page.ok) return { ok: true, text: page.text, title: u, via: "lector" };
+  return { ok: false, text: "", title: "", error: page.text || "No se pudo recolectar" };
+}
+
+export function archivoGuardar(entry) {
+  try {
+    const all = JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]");
+    all.unshift({ ...entry, at: Date.now() });
+    localStorage.setItem(ARCHIVO_KEY, JSON.stringify(all.slice(0, 60)));
+  } catch { /* archivo lleno: no rompe la sala */ }
+}
+export function archivoBuscar(query, limit = 2) {
+  try {
+    const all = JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]");
+    const keys = String(query || "").toLowerCase().split(/\W+/).filter((w) => w.length > 3 && !STOP_REC.has(w));
+    if (!keys.length) return [];
+    return all.map((e) => {
+      const hay = ((e.title || "") + " " + (e.tags || []).join(" ") + " " + (e.text || "")).toLowerCase();
+      return { e, score: keys.filter((k) => hay.includes(k)).length };
+    }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.e);
+  } catch { return []; }
+}
+export function archivoListar() {
+  try { return JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]"); } catch { return []; }
 }

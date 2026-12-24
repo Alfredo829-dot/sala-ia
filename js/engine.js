@@ -6,7 +6,7 @@ import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
-import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, findWebTag, fetchPage, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, findWebTag, fetchPage, archivoBuscar, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 import { buildPlantedPromptBlock } from "./seeds.js";
 
 const HUMAN_VOICE = [
@@ -319,6 +319,8 @@ export function buildPrompts(room, speaker) {
     const dt = deliverablesText(room);
     if (dt) parts.push(dt);
   }
+  const archivoHits = archivoBuscar((room.topic || "") + " " + (lastContentMessage(room)?.text || ""));
+  if (archivoHits.length) parts.push("🗄️ ARCHIVO LOCAL de Alfredo (consúltalo primero, ya está recolectado, no gastes búsqueda en esto):\n" + archivoHits.map((e) => "- " + (e.title || e.url) + ": " + String(e.text || "").slice(0, 600)).join("\n"));
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
   else if (room.plantedSeed) parts.push(`Esta sala continúa desde la Semilla v${room.plantedSeed.version || 1}. NO repitas lo ya dicho antes: entra directo al desacuerdo abierto ("${room.plantedSeed.desacuerdo || ""}") y aporta un ángulo nuevo.`);
   else parts.push("La conversación apenas empieza. Abre tú el tema con tu punto de vista y, si quieres, pregúntale algo a otro participante.");
@@ -639,6 +641,8 @@ function hybridContext(room) {
   if (room.summary) parts.push("Resumen de lo que se dijo antes (no lo repitas):\n" + room.summary);
   const board = room.board || [];
   if (board.length) parts.push("📝 Pizarra compartida:\n" + board.slice(-6).map((n) => `- ${n.text} (${n.by})`).join("\n"));
+  const archivoHits = archivoBuscar((room.topic || "") + " " + (lastContentMessage(room)?.text || ""));
+  if (archivoHits.length) parts.push("🗄️ ARCHIVO LOCAL de Alfredo (consúltalo primero, ya está recolectado, no gastes búsqueda en esto):\n" + archivoHits.map((e) => "- " + (e.title || e.url) + ": " + String(e.text || "").slice(0, 600)).join("\n"));
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
   if (imgs.length) parts.push("📷 Alfredo mandó imagen(es) adjunta(s). Obsérvalas con atención.");
   let cue;
