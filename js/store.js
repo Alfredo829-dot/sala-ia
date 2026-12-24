@@ -18,24 +18,25 @@ function makeAgent(a) {
     color: a.color || "#38bdf8",
     stance: a.stance || "",
     personality: a.personality || "",
+    cynicism: Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50)),
     avatar: typeof a.avatar === "string" && a.avatar.startsWith("data:image/") ? a.avatar : "",
     muted: false
   };
 }
 
 export function createRoomFromPreset(presetId, customName = "") {
-  const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.barrio;
+  const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.blanco;
   const now = Date.now();
   return {
     id: uid("sala"),
     name: customName || preset.name,
     presetId: preset.id,
     emoji: preset.emoji,
-    topic: "",
+    topic: preset.topic || "",
     mode: preset.mode || "libre",
     order: "round",
     delay: 3,
-    length: "corto",
+    length: preset.length || "corto",
     agents: preset.agents.map(makeAgent),
     messages: [],
     summary: "",
@@ -58,7 +59,7 @@ export function newAgentFrom(data = {}) {
 }
 
 function defaultState() {
-  const room = createRoomFromPreset("barrio");
+  const room = createRoomFromPreset("blanco");
   return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [], ensayos: [], caminos: [] };
 }
 
@@ -212,4 +213,41 @@ export function roomToText(room, markdown = true) {
     lines.push("");
   }
   return lines.join("\n");
+}
+
+/* 🧠 Memoria viva de agentes: cada agente recuerda entre salas y sesiones.
+   Vive en su propia llave local; no toca el estado ni el respaldo de salas. */
+const AGENT_MEMORY_KEY = "sala-ia-agent-memory-v1";
+export function recallAgentMemory(name) {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    const list = all[String(name || "").toUpperCase()];
+    return Array.isArray(list) ? list.slice(-8) : [];
+  } catch { return []; }
+}
+export function rememberAgentMemory(name, note) {
+  const clean = String(note || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  if (!clean) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    const key = String(name || "").toUpperCase();
+    const list = Array.isArray(all[key]) ? all[key] : [];
+    if (!list.includes(clean)) list.push(clean);
+    all[key] = list.slice(-30);
+    localStorage.setItem(AGENT_MEMORY_KEY, JSON.stringify(all));
+  } catch { /* sin espacio: la memoria viva es un extra, nunca rompe la sala */ }
+}
+export function agentMemoryStats() {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    return Object.entries(all).map(([name, list]) => ({ name, notes: Array.isArray(list) ? list.length : 0 }));
+  } catch { return []; }
+}
+
+export function forgetAgentMemory(name) {
+  try {
+    const all = JSON.parse(localStorage.getItem(AGENT_MEMORY_KEY) || "{}");
+    delete all[String(name || "").toUpperCase()];
+    localStorage.setItem(AGENT_MEMORY_KEY, JSON.stringify(all));
+  } catch { /* nada que olvidar */ }
 }

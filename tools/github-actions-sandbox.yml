@@ -1,0 +1,41 @@
+# 🧪 Sandbox de Validación + PR automática (pasos 2, 6, 7 y 8 de El Camino)
+# Cada push a reorg-casa-v4.9 corre el Sandbox aislado; si pasa y no hay
+# PR abierta hacia main, abre la Pull Request automáticamente.
+name: Sandbox de Validación
+on:
+  push:
+    branches: [reorg-casa-v4.9]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Correr Sandbox de Validación
+        run: node tools/sandbox-validate.mjs --json | tee sandbox-report.json
+      - name: Guardar reporte del Sandbox
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-report
+          path: sandbox-report.json
+      - name: Abrir PR automática si el Sandbox pasó
+        if: success() && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          abiertas=$(gh pr list --head reorg-casa-v4.9 --base main --state open --json number --jq length)
+          if [ "$abiertas" = "0" ]; then
+            gh pr create --base main --head reorg-casa-v4.9 \
+              --title "Sala IA: parches validados por el Sandbox" \
+              --body "PR automática del pipeline de El Camino: el Sandbox de Validación pasó todos los checks. Alfredo decide el merge."
+          else
+            echo "Ya hay PR abierta hacia main; no se duplica."
+          fi

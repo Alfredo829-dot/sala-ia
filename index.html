@@ -19,47 +19,48 @@
 <body>
   <div id="app" class="app">
     <header class="topbar">
-      <button class="room-pill" id="room-pill" data-action="open-rooms" title="Cambiar de sala">🍻</button>
-      <div class="topic-wrap">
-        <input id="topic-input" class="topic-input" type="text" maxlength="300" placeholder="Tema…" autocomplete="off" enterkeyhint="go" />
+      <button class="icon-pill home-btn" data-action="open-home" title="Menú general" aria-label="Abrir menú general">🏠</button>
+      <div class="room-heading">
+        <div class="room-title" id="room-title">Sala IA</div>
+        <div class="topic-wrap">
+          <label class="sr-only" for="topic-input">Tema de esta sala</label>
+          <input id="topic-input" class="topic-input" type="text" maxlength="300" placeholder="Tema de esta sala…" autocomplete="off" enterkeyhint="go" />
+        </div>
       </div>
-      <button class="icon-pill" data-action="open-pizarra" title="Pizarra y votaciones" aria-label="Pizarra">📝<span class="count-badge hidden" id="pizarra-badge">0</span></button>
-      <button class="icon-pill" data-action="open-evo" title="Evolution X" aria-label="Evolution X">🧬</button>
-      <button class="icon-pill" data-action="open-settings" title="Ajustes" aria-label="Ajustes"><span class="api-dot" id="api-dot"></span>⚙️</button>
+      <button class="icon-pill" data-action="open-room-settings" title="Ajustes de esta sala" aria-label="Ajustes de esta sala">🎛️</button>
+      <button class="icon-pill" data-action="open-room-menu" title="Más opciones de esta sala" aria-label="Más opciones de esta sala">⋯<span class="count-badge hidden" id="pizarra-badge">0</span></button>
     </header>
-    <div class="agent-bar" id="agent-bar"></div>
-    <main class="feed" id="messages"></main>
+    <div class="agent-bar" id="agent-bar" aria-label="Agentes de esta sala"></div>
+    <main class="feed" id="messages" aria-live="polite"></main>
     <button class="new-msgs-btn hidden" id="new-msgs" data-action="jump-bottom">↓ Nuevos</button>
   </div>
 
   <div id="dock" class="dock">
-    <div class="gift-dock-row">
-      <button class="ensayo-dock-btn" data-action="open-ensayo">🎭 El Ensayo</button>
-      <button class="camino-dock-btn" data-action="open-camino">🧭 El Camino</button>
-    </div>
-    <div class="dock-controls">
-      <button class="dbtn dbtn-start" data-action="start" id="btn-start">▶ Iniciar</button>
-      <button class="dbtn dbtn-pause" data-action="pause-resume" id="btn-pause">⏸ Pausar</button>
-      <button class="dbtn dbtn-stop" data-action="stop" id="btn-stop">⏹ Detener</button>
+    <div class="dock-controls" aria-label="Controles de la plática">
+      <button class="dbtn dbtn-create" data-action="open-create" title="Crear algo nuevo" aria-label="Crear algo nuevo"><span aria-hidden="true">＋</span><span>Crear</span></button>
+      <button class="dbtn dbtn-primary" data-action="start" id="btn-primary">▶ Iniciar</button>
+      <button class="dbtn dbtn-stop" data-action="stop" id="btn-stop" title="Detener" aria-label="Detener">⏹</button>
       <button class="dbtn dbtn-step" data-action="step" id="btn-step" title="Un turno" aria-label="Un turno">⏭</button>
     </div>
     <div class="attach-preview hidden" id="attach-preview"></div>
     <div class="composer">
+      <button class="cbtn cbtn-spider" data-action="open-recolector" title="Araña recolectora" aria-label="Araña recolectora">🕷️</button>
       <button class="cbtn cbtn-img" data-action="pick-image" title="Mandar imagen" aria-label="Mandar imagen">📷</button>
       <input type="file" id="image-input" accept="image/*" class="hidden" />
+      <label class="sr-only" for="intervene-text">Escribe o mete cuchara</label>
       <textarea id="intervene-text" rows="1" maxlength="800" placeholder="Escribe o mete cuchara..."></textarea>
       <button class="cbtn cbtn-send" data-action="intervene" title="Enviar" aria-label="Enviar">➤</button>
     </div>
   </div>
 
   <div id="sheet-backdrop" class="sheet-backdrop hidden" data-action="close-sheet"></div>
-  <aside id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></aside>
+  <aside id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></aside>
 
   <div id="modal-backdrop" class="modal-backdrop hidden" data-action="close-modal"></div>
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
 
   <div id="lightbox" class="lightbox hidden" data-action="close-lightbox"><img id="lightbox-img" alt="Imagen" /></div>
-  <div id="toasts" class="toasts"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
 
   <script type="module" src="js/ui.js"></script>
 </body>

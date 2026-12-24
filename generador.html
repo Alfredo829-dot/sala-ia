@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🎨 Generador de imágenes — Sala IA</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#14101d;color:#f2eefc;margin:0;padding:16px}
+  h1{font-size:22px} label{display:block;margin:12px 0 4px;font-weight:600}
+  textarea,select,input{width:100%;padding:10px;border-radius:10px;border:1px solid #4a3f6b;background:#1e1830;color:#fff;box-sizing:border-box}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button{margin-top:16px;width:100%;padding:14px;border:0;border-radius:12px;background:#8b5cf6;color:#fff;font-size:17px;font-weight:700}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+  figure{margin:0} img{width:100%;border-radius:12px;display:block;background:#1e1830;min-height:120px}
+  figcaption{font-size:12px;opacity:.75;margin-top:4px} a{color:#c4b5fd}
+  .small{font-size:13px;opacity:.8}
+</style>
+</head>
+<body>
+<h1>🎨 Generador de imágenes de la casa</h1>
+<p class="small">Hecho por nosotros, dentro de Sala IA. Gratis, sin llave. Tu configuración ya viene puesta: Casual Photo, Square, 4 imágenes, sin filtro PG-13 y anti-deformaciones.</p>
+
+<label>Descripción de la imagen</label>
+<textarea id="prompt" rows="3" placeholder="Ej. un alebrije morado con trencitas en un mercado de Oaxaca"></textarea>
+
+<div class="row">
+  <div><label>🎨 Estilo</label>
+    <select id="style">
+      <option value="casual photo, natural lighting, candid snapshot" selected>Casual Photo</option>
+      <option value="professional photo, sharp detail">Foto profesional</option>
+      <option value="cinematic film still, dramatic lighting">Cine</option>
+      <option value="anime style, vibrant">Anime</option>
+      <option value="digital painting, fantasy art">Pintura digital</option>
+      <option value="">Sin estilo</option>
+    </select></div>
+  <div><label>🖼️ Forma</label>
+    <select id="shape">
+      <option value="768x768" selected>Square</option>
+      <option value="768x512">Horizontal</option>
+      <option value="512x768">Vertical</option>
+    </select></div>
+</div>
+<div class="row">
+  <div><label>🔢 ¿Cuántas?</label>
+    <select id="count"><option>1</option><option>2</option><option selected>4</option><option>6</option></select></div>
+  <div><label>⚠️ Filtro PG-13</label>
+    <select id="filter"><option value="off" selected>Desactivado permanente</option><option value="on">Activado</option></select></div>
+</div>
+
+<button id="go">🎨 Generar</button>
+<p class="small">¿Prefieres el de Perchance? <a href="https://perchance.org/ai-text-to-image-generator" target="_blank" rel="noopener">Abrir Perchance</a> · <a href="./index.html">← Volver a Sala IA</a></p>
+<div class="grid" id="out"></div>
+
+<script>
+const NEG = "deformed, bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, extra limbs, mutated, disfigured, blurry, distorted face, asymmetrical eyes, watermark, text";
+document.getElementById("go").onclick = () => {
+  const p = document.getElementById("prompt").value.trim();
+  if (!p) { alert("Escribe la descripción primero."); return; }
+  const style = document.getElementById("style").value;
+  const [w, h] = document.getElementById("shape").value.split("x");
+  const n = Number(document.getElementById("count").value);
+  const full = p + (style ? ", " + style : "") + ", anatomically correct, correct hands with five fingers, symmetrical face, sharp focus, high quality";
+  const out = document.getElementById("out");
+  out.innerHTML = "";
+  for (let i = 0; i < n; i++) {
+    const seed = Math.floor(Math.random() * 1e9);
+    const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(full) +
+      "?width=" + w + "&height=" + h + "&seed=" + seed + "&nologo=true&negative=" + encodeURIComponent(NEG);
+    const fig = document.createElement("figure");
+    fig.innerHTML = '<img alt="Generando…" loading="lazy"><figcaption>Generando… <a target="_blank" rel="noopener">abrir / descargar</a></figcaption>';
+    const img = fig.querySelector("img"), a = fig.querySelector("a");
+    img.src = url; a.href = url;
+    img.onload = () => { fig.querySelector("figcaption").firstChild.textContent = "✅ Lista · "; };
+    img.onerror = () => { fig.querySelector("figcaption").firstChild.textContent = "⚠️ No salió, genera otra vez · "; };
+    out.appendChild(fig);
+  }
+};
+</script>
+</body>
+</html>

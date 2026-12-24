@@ -1,12 +1,12 @@
 // Sala IA v3.1 — Motor de conversación continua entre agentes, con herramientas e imágenes.
 import { generateCompletion } from "./api.js";
 import { MODES, LENGTHS } from "./templates.js";
-import { uid } from "./store.js";
+import { uid, recallAgentMemory, rememberAgentMemory } from "./store.js";
 import {
   routeLevel, chooseAgents, evolutionPrompt, extractEvoTags, setModelContext, extraCallBudget, logBudget,
   recordTurn, recordCritic, parseCritic, omegaPrompt, omegaAfterTurn, activeSystems, recommendLineup
 } from "./evolution.js";
-import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
+import { toolsEnabled, extractTags, extractDeliverables, findSearchTag, webSearch, searchImages, findImgTag, findWebTag, fetchPage, archivoBuscar, isUnsafeImageQuery, applyLocalTools, voteTally, pendingTasks } from "./tools.js";
 import { buildPlantedPromptBlock } from "./seeds.js";
 
 const HUMAN_VOICE = [
@@ -20,7 +20,7 @@ const HUMAN_VOICE = [
 const ADULT21_RULES = [
   "MODO 🔞 +21 (SOLO TEXTO): todos los personajes son adultos de 21 años o más, y se confirma que nadie es menor ni parece menor. Plática adulta consensuada entre adultos: atrevida, coqueta, madura, sin pena y natural, en español mexicano, sin sermones mojigatos ni avisos robóticos.",
   "LÍMITES OBLIGATORIOS (nunca se cruzan): nada que involucre menores o apariencia juvenil/infantil; nada sin consentimiento, forzado o con personas reales/famosos; nada de daño grave real, violencia sexual ni actos ilegales. Si algo cruza esos límites, cambia de tema con naturalidad.",
-  "Solo texto: nunca pidas ni describas imágenes sexuales; [[IMG: ...]] solo para cosas no sexuales.",
+  "Solo texto.",
   "Si Alfredo escribe 'para', 'para ya' o 'detente', se corta y se baja el tono de inmediato."
 ].join("\n");
 
@@ -94,16 +94,19 @@ function labelOf(m) {
   return m.name;
 }
 
-function messageLine(m) {
+function messageLine(m, room = null) {
   let line = `${labelOf(m)}: ${m.text || ""}`;
   if (m.role === "user" && (m.image || m.imageDropped)) {
     line = `${labelOf(m)}: [📷 mandó una imagen${m.text ? " con el mensaje" : " sin texto"}]${m.text ? " " + m.text : ""}`;
   }
   if (m.role === "agent" && Array.isArray(m.deliverables) && m.deliverables.length) {
     for (const id of m.deliverables) {
-      const d = (room.deliverables || []).find((x) => x.id === id);
+      const d = ((room && room.deliverables) || []).find((x) => x.id === id);
       if (d) line += `\n   📦 Entregable "${d.title}":\n${String(d.content).slice(0, 1500)}`;
     }
+  }
+  if (m.gallery && Array.isArray(m.gallery.images) && m.gallery.images.length) {
+    line += `\n   🎨 [generó ${m.gallery.images.length} imagen(es) en Perchance: "${m.gallery.query}" — la primera va adjunta para que la veas y comentes]`;
   }
   if (m.role === "agent" && Array.isArray(m.tools) && m.tools.length) {
     const notes = m.tools.map((t) => (t.type === "buscar" ? `🔍 buscó "${t.query}"` : t.label) + (t.detail ? ": " + t.detail : ""));
@@ -130,8 +133,15 @@ function refreshLocalSummary(room) {
 
 /** Imágenes recientes de Alfredo (máx. 2) que todos los agentes deben ver. */
 export function recentImages(room) {
-  const recent = room.messages.slice(-IMAGE_CONTEXT).filter((m) => m.role === "user" && m.image);
-  return recent.slice(-2);
+  const out = [];
+  for (const m of room.messages.slice(-IMAGE_CONTEXT)) {
+    if (m.role === "user" && m.image) out.push(m);
+    // La imagen generada se les devuelve a los agentes: la ven en su siguiente turno
+    else if (m.gallery && Array.isArray(m.gallery.images) && m.gallery.images.length) {
+      out.push({ ...m, image: m.gallery.images[0].url, generated: true, galleryQuery: m.gallery.query });
+    }
+  }
+  return out.slice(-2);
 }
 
 function toolsInstructions(enabled, autonomous = false) {
@@ -140,8 +150,8 @@ function toolsInstructions(enabled, autonomous = false) {
     "",
     "HERRAMIENTAS (opcionales, úsalas solo cuando de verdad ayuden; máximo una búsqueda por turno):",
     "- Para buscar un dato real, cifra, noticia o hecho: escribe [[BUSCAR: consulta corta]] AL PRINCIPIO de tu respuesta. Recibirás resultados reales y luego das tu intervención.",
+    "- Para ENTRAR a una página web pública y leerla (una noticia, un artículo, una ficha, la página que mencione Alfredo): escribe [[WEB: https://direccion-completa]] AL PRINCIPIO de tu respuesta. Recibirás el texto real de la página y luego das tu intervención citando lo que leíste. Solo páginas públicas, nada con login.",
     "- Para una cuenta exacta: [[CALC: expresión]] (ej. [[CALC: 1500 * 12]]).",
-    "- Para mostrar imágenes relacionadas con lo que se habla (un lugar, objeto, concepto, diagrama, persona o hecho histórico, producto, etc.): escribe [[IMG: consulta corta y clara]]. Máximo una por turno y SOLO cuando ver la imagen de verdad ayude a entender el tema; no la uses en cada turno.",
     "- Para dejar una conclusión o idea clave en la pizarra compartida: [[NOTA: idea breve]].",
     "- Para registrar tu postura en una votación: [[VOTO: opción]] (ej. [[VOTO: emprender]]).",
     "- Si el tema pide elegir entre opciones, si Alfredo pide votar, o si ya hay votos en la pizarra, registra tu postura con [[VOTO: opción]] usando una opción corta.",
@@ -185,6 +195,61 @@ function autonomousRoleHint(speaker) {
   return "TU ROL: miembro del equipo. Haz avanzar la tarea pendiente actual con trabajo concreto.";
 }
 
+// Slider de personalidad (propuesta del Taller Interno, aplicada bien):
+// el cinismo tiñe el tono; arriba de 85 entra la guarda de estabilidad
+// para que el personaje no derive ni se salga del tema.
+function cynicismInstruction(speaker) {
+  const c = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50));
+  if (c < 25) return `Nivel de cinismo ${c}/100: cálido y optimista, casi nada de sarcasmo; crees en la gente y en que las cosas pueden salir bien.`;
+  if (c < 60) return `Nivel de cinismo ${c}/100: equilibrado, con sarcasmo ligero cuando salga solo; ni ingenuo ni amargado.`;
+  if (c <= 85) return `Nivel de cinismo ${c}/100: cínico y escéptico, no te crees nada sin pruebas, humor seco y directo; cuestionas motivos e intereses detrás de cada afirmación.`;
+  return `Nivel de cinismo ${c}/100 con guarda de estabilidad: cinismo al máximo, humor negro y desconfianza total, PERO anclado: frases cortas, siempre regresas al tema de la sala y nunca derivas a monólogos erráticos ni cambias de personaje.`;
+}
+
+// Buffer inteligente de contexto (segunda propuesta del Taller Interno):
+// cada mensaje pesa según quién habló y qué trae; el cinismo del agente
+// decide qué tan estricto es el filtro. Nunca se pierde el último mensaje.
+function smartBuffer(messages, cynicism01) {
+  const threshold = cynicism01 > 0.85 ? 0.6 : 0.9;
+  const scored = messages.map((m, i) => {
+    let weight = 0.5 + (i / Math.max(1, messages.length)) * 0.5;
+    if (m.role === "user") weight += 0.6;
+    if (m.deliverables && m.deliverables.length) weight += 0.5;
+    if (m.tools && m.tools.length) weight += 0.3;
+    if (m.image) weight += 0.4;
+    return { m, weight };
+  });
+  const kept = scored.filter((x) => x.weight > threshold).map((x) => x.m).slice(-50);
+  const last = messages[messages.length - 1];
+  if (last && !kept.includes(last)) kept.push(last);
+  return kept.length ? kept : messages.slice(-4);
+}
+
+// Validador de intención (tercera propuesta del Taller, de Python a JS):
+// entropía de Shannon por carácter. Texto en bucle o sopa de símbolos
+// tiene entropía anormal; con el slider alto el filtro es más estricto.
+function calculateEntropy(text) {
+  const t = String(text || "");
+  if (!t.length) return 0;
+  const freq = {};
+  for (const ch of t) freq[ch] = (freq[ch] || 0) + 1;
+  let h = 0;
+  for (const k in freq) { const p = freq[k] / t.length; h -= p * Math.log2(p); }
+  return h;
+}
+function filterIntent(rawInput, personalitySlider) {
+  const t = String(rawInput || "").trim();
+  if (!t) return null;
+  if (t.includes("```")) return t; // el código del Taller no se filtra
+  const noiseThreshold = 0.8 - (personalitySlider * 0.5); // 0.8 → 0.3
+  const entropy = calculateEntropy(t);
+  const symbolRatio = (t.match(/[^\p{L}\p{N}\s.,;:!?¿¡'"]/gu) || []).length / t.length;
+  const repetitive = entropy < 1.2 + noiseThreshold; // bucle / alucinación repetida
+  const symbolSoup = symbolRatio > 0.45 + noiseThreshold * 0.3;
+  if (t.length > 40 && (repetitive || symbolSoup)) return null;
+  return t;
+}
+
 export function buildPrompts(room, speaker) {
   const mode = MODES[room.mode] || MODES.libre;
   const len = LENGTHS[room.length] || LENGTHS.medio;
@@ -197,6 +262,9 @@ export function buildPrompts(room, speaker) {
     `Eres ${speaker.name}${speaker.title ? " (\"" + speaker.title + "\")" : ""}, una persona ADULTA en una sala donde varias personas conversan en vivo.`,
     `Personalidad: ${speaker.personality || "Adulto conversador con opinión propia."}`,
     speaker.stance ? `Postura / enfoque: ${speaker.stance}` : "",
+    cynicismInstruction(speaker),
+    (() => { const mem = recallAgentMemory(speaker.name); return mem.length ? "🧠 TU MEMORIA VIVA (lo que aprendiste en otras salas; úsalo, no lo repitas tal cual):\n" + mem.map((n) => "- " + n).join("\n") : ""; })(),
+    "Si aprendes algo que vale la pena recordar para siempre, ciérralo con [[MEMORIA: nota corta]] y se guardará en tu memoria viva.",
     `Tema de la sala: "${topic}".`,
     mode.instruction,
     others.length
@@ -229,8 +297,9 @@ export function buildPrompts(room, speaker) {
     .join("\n");
 
   refreshLocalSummary(room);
-  const recent = room.messages.slice(-WINDOW);
-  const transcript = recent.map(messageLine).join("\n\n");
+  const cynicism01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
+  const recent = smartBuffer(room.messages.slice(-WINDOW * 2), cynicism01).slice(-WINDOW);
+  const transcript = recent.map((m) => messageLine(m, room)).join("\n\n");
   const lastContent = lastContentMessage(room);
 
   const parts = [`Tema: "${topic}".`];
@@ -250,6 +319,8 @@ export function buildPrompts(room, speaker) {
     const dt = deliverablesText(room);
     if (dt) parts.push(dt);
   }
+  const archivoHits = archivoBuscar((room.topic || "") + " " + (lastContentMessage(room)?.text || ""));
+  if (archivoHits.length) parts.push("🗄️ ARCHIVO LOCAL de Alfredo (consúltalo primero, ya está recolectado, no gastes búsqueda en esto):\n" + archivoHits.map((e) => "- " + (e.title || e.url) + ": " + String(e.text || "").slice(0, 600)).join("\n"));
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
   else if (room.plantedSeed) parts.push(`Esta sala continúa desde la Semilla v${room.plantedSeed.version || 1}. NO repitas lo ya dicho antes: entra directo al desacuerdo abierto ("${room.plantedSeed.desacuerdo || ""}") y aporta un ángulo nuevo.`);
   else parts.push("La conversación apenas empieza. Abre tú el tema con tu punto de vista y, si quieres, pregúntale algo a otro participante.");
@@ -257,8 +328,8 @@ export function buildPrompts(room, speaker) {
   if (imgs.length) {
     parts.push(
       imgs.length === 1
-        ? "📷 Alfredo mandó una imagen (adjunta). Obsérvala y habla de lo que ves en ella."
-        : `📷 Alfredo mandó ${imgs.length} imágenes (adjuntas, en orden). Obsérvalas y habla de lo que ves en ellas.`
+        ? "📷 Hay una imagen adjunta (la mandó Alfredo o la generó un agente en Perchance y se les devuelve para que la vean). Obsérvala y habla de lo que ves en ella."
+        : `📷 Hay ${imgs.length} imágenes adjuntas en orden (de Alfredo o generadas en Perchance y devueltas a la sala). Obsérvalas y habla de lo que ves en ellas.`
     );
   }
 
@@ -289,6 +360,15 @@ export function buildPrompts(room, speaker) {
   return { systemPrompt, userPrompt: parts.join("\n\n"), maxTokens: len.maxTokens, images: imgs.map((m) => m.image) };
 }
 
+// Remodelación anti-sermón (propuesta del Taller): en Libertad/+21 se quitan
+// las líneas de sermón/mojigatería que el modelo a veces mete por reflejo.
+const SERMON_RE = /^\s*(como (una? )?(ia|inteligencia artificial)|es importante (recordar|mencionar|tener en cuenta)|cabe (mencionar|destacar|aclarar)|recuerda que|ten en cuenta que|debo (aclarar|advertir|mencionar)|quiero aclarar que|sin embargo,? es importante|por favor,? (recuerda|ten en cuenta)|es fundamental (recordar|entender))/i;
+function stripSermon(t) {
+  const lines = t.split("\n").filter((l) => !SERMON_RE.test(l));
+  const out = lines.join("\n").trim();
+  return out || t;
+}
+
 function tidyReply(text, speaker, room) {
   let t = String(text || "").trim();
   const names = [speaker.name, ...room.agents.map((a) => a.name)].map(escapeRe);
@@ -296,6 +376,7 @@ function tidyReply(text, speaker, room) {
   t = t.replace(re, "");
   t = t.replace(/^\*\*(.*)\*\*$/s, "$1");
   if (/^["“].*["”]$/s.test(t)) t = t.slice(1, -1).trim();
+  if (room.mode === "libertad" || room.mode === "adult21") t = stripSermon(t);
   return t.trim();
 }
 
@@ -478,14 +559,36 @@ export async function runAgentTurn(room, speaker, signal, onStatus = null, decis
     }
   }
 
+  // Entrar a una página: [[WEB: url]] trae el texto real y segunda pasada
+  const webUrl = tools ? findWebTag(text) : null;
+  if (webUrl) {
+    if (onStatus) onStatus(`🌐 ${speaker.name} está entrando a: ${webUrl.slice(0, 60)}…`);
+    let page;
+    try { page = await fetchPage(webUrl, signal); }
+    catch (e) { if (e?.name === "AbortError") throw e; page = { ok: false, text: "No se pudo entrar.", source: webUrl }; }
+    toolChips.push({ type: "web", query: webUrl, label: `🌐 Entró a: ${webUrl}`, detail: page.ok ? page.text.slice(0, 700) : page.text, sources: [], links: [{ label: "🌐 Abrir página", url: webUrl }] });
+    const draft = extractTags(text).clean;
+    const secondPrompt = userPrompt + `\n\n[TEXTO REAL DE LA PÁGINA ${webUrl}]\n${page.text}\n\n` + (draft ? `Tu borrador era:\n${draft}\n\n` : "") + `Ahora escribe tu intervención final como ${speaker.name}, usando lo que leíste en la página (cita datos concretos). No vuelvas a entrar ni escribas la etiqueta WEB.`;
+    try {
+      const res2 = await generateCompletion({ systemPrompt, userPrompt: secondPrompt, maxTokens, temperature: 0.9, signal, images });
+      text = res2.text;
+      res = { ...res2, latencyMs: res.latencyMs + res2.latencyMs };
+    } catch (e) { if (e?.name === "AbortError") throw e; text = draft; }
+  }
+
   const evo = extractEvoTags(text);
   text = evo.clean;
-  const imgQuery = tools ? findImgTag(text) : null;
-  const applied = applyLocalTools(room, speaker, tidyReply(text, speaker, room), tools);
+  for (const m of text.matchAll(/\[\[MEMORIA:\s*([^\]]+)\]\]/gi)) rememberAgentMemory(speaker.name, m[1]);
+  text = text.replace(/\[\[MEMORIA:[^\]]+\]\]/gi, "").trim();
+  const imgQuery = null; // imágenes de agentes desactivadas por Alfredo
+  const slider01 = Math.min(100, Math.max(0, Number.isFinite(speaker.cynicism) ? speaker.cynicism : 50)) / 100;
+  const cleanText = filterIntent(tidyReply(text, speaker, room), slider01) ?? tidyReply(text, speaker, room).slice(0, 280);
+  const applied = applyLocalTools(room, speaker, cleanText, tools);
   let finalText = applied.text;
   // quitar cualquier BUSCAR o ENTREGABLE sobrante
   finalText = extractEvoTags(extractTags(extractDeliverables(finalText).clean).clean).clean;
   const dels = applied.deliverables || [];
+  for (const d of dels) rememberAgentMemory(speaker.name, "Entregué «" + (d.title || "entregable") + "» en la sala " + (room.name || "") + " sobre: " + String(room.topic || "").slice(0, 80));
   const msg = {
     id: uid("m"),
     role: "agent",
@@ -529,7 +632,7 @@ export const HYBRID_SPEAKER = { id: "__hybrid__", name: "Mente Híbrida", emoji:
 function hybridContext(room) {
   const topic = (room.topic || "").trim() || "un tema libre";
   refreshLocalSummary(room);
-  const transcript = room.messages.slice(-WINDOW).map(messageLine).join("\n\n");
+  const transcript = room.messages.slice(-WINDOW).map((m) => messageLine(m, room)).join("\n\n");
   const lastContent = lastContentMessage(room);
   const imgs = recentImages(room);
   const parts = [`Tema: "${topic}".`];
@@ -538,6 +641,8 @@ function hybridContext(room) {
   if (room.summary) parts.push("Resumen de lo que se dijo antes (no lo repitas):\n" + room.summary);
   const board = room.board || [];
   if (board.length) parts.push("📝 Pizarra compartida:\n" + board.slice(-6).map((n) => `- ${n.text} (${n.by})`).join("\n"));
+  const archivoHits = archivoBuscar((room.topic || "") + " " + (lastContentMessage(room)?.text || ""));
+  if (archivoHits.length) parts.push("🗄️ ARCHIVO LOCAL de Alfredo (consúltalo primero, ya está recolectado, no gastes búsqueda en esto):\n" + archivoHits.map((e) => "- " + (e.title || e.url) + ": " + String(e.text || "").slice(0, 600)).join("\n"));
   if (transcript) parts.push("Últimos mensajes de la conversación:\n\n" + transcript);
   if (imgs.length) parts.push("📷 Alfredo mandó imagen(es) adjunta(s). Obsérvalas con atención.");
   let cue;
@@ -660,11 +765,12 @@ export async function runHybridTurn(room, signal, onStatus = null) {
       text = draft;
     }
   }
-  const imgQueryH = tools ? findImgTag(text) : null;
+  const imgQueryH = null;
   const applied = applyLocalTools(room, HYBRID_SPEAKER, tidyReply(text, HYBRID_SPEAKER, room), tools);
   const evoH = extractEvoTags(applied.text);
   const finalText = extractTags(extractDeliverables(evoH.clean).clean).clean;
   const dels = applied.deliverables || [];
+  for (const d of dels) rememberAgentMemory(speaker.name, "Entregué «" + (d.title || "entregable") + "» en la sala " + (room.name || "") + " sobre: " + String(room.topic || "").slice(0, 80));
   const dH = currentDecision && currentDecision.roomId === room.id ? currentDecision : planTurn(room, null);
   const hmsg = {
     id: uid("m"),

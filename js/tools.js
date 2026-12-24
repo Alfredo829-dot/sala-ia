@@ -127,12 +127,12 @@ function stripHtml(h) {
   return String(h || "").replace(/&{2,}[\d.;&\s]*&{2,}/g, "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#\d+;/g, "").trim();
 }
 
-const STOP = new Set("el la los las de del un una unos unas y o en por para con que qué cual cuál como cómo es son al a su sus se lo mi tu the of and to in on for a an is".split(" "));
+const STOP_RECOLECTOR = new Set("el la los las de del un una unos unas y o en por para con que qué cual cuál como cómo es son al a su sus se lo mi tu the of and to in on for a an is".split(" "));
 function norm(w) {
   return String(w || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9ñ ]/g, " ");
 }
 function keywords(q) {
-  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d{4}$/.test(w) && !GENERIC.has(w));
+  return norm(q).split(/\s+/).filter((w) => w.length > 2 && !STOP_RECOLECTOR.has(w) && !/^\d{4}$/.test(w) && !GENERIC.has(w));
 }
 // Palabras que casi cualquier consulta de datos trae y no distinguen el tema
 const GENERIC = new Set("actual actuales estimada estimado estimadas cuantos cuantas cuanto cuanta numero cifra cifras dato datos hoy actualmente pais mundo".split(" "));
@@ -155,7 +155,7 @@ function guessTitles(query, lang) {
     if (place) out.push(demo + place);
   }
   const caps = []; void String(query).match(/\b[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\b/g) || [];
-  for (const c of caps) if (!STOP.has(norm(c)) && !GENERIC.has(norm(c))) out.push(c);
+  for (const c of caps) if (!STOP_RECOLECTOR.has(norm(c)) && !GENERIC.has(norm(c))) out.push(c);
   return [...new Set(out)].slice(0, 4);
 }
 
@@ -224,7 +224,7 @@ async function wikiSearch(query, lang, signal) {
       if (kws.length > 1) score += matched * matched * 1.5;
       // Penaliza títulos con muchas palabras ajenas a la consulta (ej. "Población migrante de México")
       const kwAll = kws.flatMap(variants);
-      const extra = titleWords.filter((w) => w.length > 2 && !STOP.has(w) && !kwAll.some((k) => w.includes(k) || k.includes(w))).length;
+      const extra = titleWords.filter((w) => w.length > 2 && !STOP_RECOLECTOR.has(w) && !kwAll.some((k) => w.includes(k) || k.includes(w))).length;
       score -= extra * 1.2;
       score -= h.index * 0.1;
       return { title: h.title, extract, score, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}` };
@@ -321,7 +321,7 @@ export async function webSearch(query, signal = null) {
 
 /* ---------------- Etiquetas de herramientas en las respuestas ---------------- */
 
-const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO|IMG)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+const TAG_RE = /\[\[?\s*(BUSCAR|CALC|NOTA|VOTO|TAREA|HECHO|IMG|WEB)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
 
 // [[ENTREGABLE: Título | contenido]] — el contenido puede tener varias líneas; termina en ]] o al final del texto
 const ENTREGABLE_RE = /\[\[?\s*ENTREGABLE\s*:\s*([\s\S]*?)(?:\]\]|$)/gi;
@@ -530,6 +530,7 @@ function imageLinks(q) {
   const e = encodeURIComponent(q);
   return [
     { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "📌 Pinterest", url: "https://www.pinterest.com/search/pins/?q=" + e },
     { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
     { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
   ];
@@ -611,41 +612,218 @@ async function openverseImages(q, signal) {
 }
 
 /** Busca 1–2 imágenes reales relacionadas. Siempre incluye el link a Google Imágenes. */
-const UNSAFE_IMG_RE = /\b(desnud\w*|nud[ea]s?|nudity|sex[oy]?|sexual\w*|porn\w*|er[oó]tic\w*|xxx|hentai|nsfw|lencer[ií]a|lingerie|topless|bikini|playboy|tetas|nalgas|calcin\w*|encuer\w*|foll\w*|cog(?:er|ida)|culo|pene|vagina|sensual|seduc\w*|hot girl|chicas? hot|niñ[oa]s? desnud\w*|child porn\w*|cp infantil|lolicon|jailbait|drogas? ilegales)\b/i;
+const UNSAFE_IMG_RE = /\b(niñ[oa]s?|menor(es)? de edad|child|kid|teen|lolicon|jailbait|child porn\w*|cp infantil|sin consentimiento|non-?consensual|violaci[oó]n|rape)\b/i;
 
 export function isUnsafeImageQuery(q) {
   return UNSAFE_IMG_RE.test(String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || UNSAFE_IMG_RE.test(String(q || ""));
 }
 
+/** Genera una imagen con Perchance (gratis, sin llave) vía su Image API en iframe. */
+export function generatePerchanceImage(prompt, signal = null) {
+  return new Promise((resolve) => {
+    const q = String(prompt || "").trim().slice(0, 300);
+    if (!q || typeof document === "undefined") return resolve(null);
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0";
+    iframe.setAttribute("aria-hidden", "true");
+    const params = new URLSearchParams({
+      prompt: q + ", casual photo, natural lighting, candid snapshot, anatomically correct, correct hands with five fingers, symmetrical face, detailed eyes, sharp focus, high quality",
+      negativePrompt: "deformed, deformation, distorted, bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, mutated, disfigured, ugly, blurry, low quality, distorted face, asymmetrical eyes, crossed eyes, extra arms, extra legs, long neck, cropped, out of frame, duplicate, watermark, text",
+      guidanceScale: "7",
+      resolution: "768x768",
+      format: "json"
+    });
+    iframe.src = "https://perchance.org/perchance-ai-api?" + params.toString();
+    let done = false;
+    const finish = (val) => {
+      if (done) return; done = true;
+      window.removeEventListener("message", onMsg);
+      clearTimeout(timer);
+      iframe.remove();
+      resolve(val);
+    };
+    const onMsg = (ev) => {
+      if (!/perchance\.org$/.test(new URL(ev.origin).hostname)) return;
+      const d = ev.data || {};
+      const url = d.url || d.imageUrl || d.dataUrl || (d.result && (d.result.url || d.result.dataUrl));
+      if (url && /^https:|^data:image\//.test(url)) finish({ url, full: url, title: q, sourceUrl: "https://perchance.org/ai-text-to-image-generator", source: "Perchance" });
+      else if (d.ok === false || d.error) finish(null);
+    };
+    const timer = setTimeout(() => finish(null), 30000);
+    if (signal) signal.addEventListener("abort", () => finish(null), { once: true });
+    window.addEventListener("message", onMsg);
+    document.body.appendChild(iframe);
+  });
+}
+
 export async function searchImages(query, signal = null, opts = {}) {
   const q = String(query || "").trim().slice(0, 120);
-  if (isUnsafeImageQuery(q) || (opts.safeOnly && /\b(mujer|chica|modelo|woman|girl|model)\b.*\b(sexy|sensual|cama|bed)\b/i.test(q))) {
+  if (isUnsafeImageQuery(q)) {
     return { query: q, images: [], googleUrl: "", source: "", blocked: true, links: [] };
   }
   const googleUrl = "https://www.google.com/search?tbm=isch&safe=active&q=" + encodeURIComponent(q);
   if (!q) return { query: q, images: [], googleUrl, source: "", links: imageLinks(q) };
   if (imgCache.has(q.toLowerCase())) return imgCache.get(q.toLowerCase());
-  // Búsqueda abierta: junta resultados de todas las fuentes libres (sin filtro por tema)
-  const settled = await Promise.all([["Wikimedia Commons", commonsImages], ["Wikipedia", wikiPageImages], ["Openverse", openverseImages]].map(async ([name, fn]) => {
-    try { return await fn(q, signal); } catch (e) {
-      if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
-      return [];
-    }
-  }));
-  const images = [];
-  for (let i = 0; i < 2; i++) {
-    for (const list of settled) {
-      const x = list[i];
-      if (x && images.length < 3 && !images.some((y) => y.url === x.url) && !isUnsafeImageQuery(x.title)) images.push(x);
-    }
+  // En vez de buscar fotos: los agentes GENERAN la imagen en Perchance
+  let gens = await Promise.all([0, 1, 2, 3].map(() => generatePerchanceImage(q, signal)));
+  let images = gens.filter(Boolean);
+  if (!images.length) {
+    // Respaldo de la casa: generador propio (pollinations) que sí devuelve la imagen directo
+    const full = q + ", casual photo, natural lighting, candid snapshot, anatomically correct, correct hands with five fingers, symmetrical face, sharp focus";
+    const neg = "deformed, bad anatomy, bad hands, extra fingers, extra limbs, mutated, blurry, distorted face, watermark, text";
+    images = [0, 1, 2, 3].map(() => {
+      const seed = Math.floor(Math.random() * 1e9);
+      const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(full) + "?width=768&height=768&seed=" + seed + "&nologo=true&negative=" + encodeURIComponent(neg);
+      return { url, full: url, title: q, sourceUrl: "./generador.html", source: "Generador de la casa" };
+    });
   }
-  const source = [...new Set(images.map((x) => x.source))].join(" + ");
-  const result = { query: q, images, googleUrl, source, links: imageLinks(q) };
-  imgCache.set(q.toLowerCase(), result);
+  const gen = images[0];
+  const result = { query: q, images, googleUrl, source: images.length ? images[0].source : "", links: imageLinks(q) };
+  if (gen) imgCache.set(q.toLowerCase(), result);
   return result;
 }
 
 export function findImgTag(text) {
   const m = /\[\[?\s*IMG\s*:\s*([^\]\n]+?)\s*\]?\]/i.exec(String(text || ""));
   return m ? m[1].trim() : null;
+}
+
+export function findWebTag(text) {
+  const m = /\[\[?\s*WEB\s*:\s*(https?:\/\/[^\]\s]+)\s*\]?\]/i.exec(String(text || ""));
+  return m ? m[1].trim() : null;
+}
+
+/** Entra a una página pública y trae su texto legible (lector r.jina.ai, sin llave). */
+export async function fetchPage(url, signal = null) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return { ok: false, text: "URL no válida.", source: "" };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  const onA = () => ctrl.abort();
+  if (signal) signal.addEventListener("abort", onA, { once: true });
+  try {
+    const res = await fetch("https://r.jina.ai/" + u, { signal: ctrl.signal, headers: { accept: "text/plain" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const text = (await res.text()).replace(/\n{3,}/g, "\n\n").trim().slice(0, 6000);
+    if (!text) return { ok: false, text: "La página no devolvió texto.", source: u };
+    return { ok: true, text, source: u };
+  } catch (e) {
+    if (signal?.aborted) throw Object.assign(new Error("Cancelado por el usuario"), { name: "AbortError" });
+    return { ok: false, text: "No pude entrar a esa página (" + (e.message || e) + "). Puede bloquear lectores o pedir login.", source: u };
+  } finally {
+    clearTimeout(t);
+    if (signal) signal.removeEventListener("abort", onA);
+  }
+}
+
+/* ============ 🕷️ Recolector + Compactador + Archivista (web libre, sin filtros) ============ */
+const ARCHIVO_KEY = "sala-ia-archivo-v1";
+const STOP_REC = new Set("el la los las un una unos unas de del al a ante bajo cabe con contra desde en entre hacia hasta mediante para por según sin sobre tras y o u e ni que es son se su sus lo le les me te nos mi tu como más mas pero si no ya muy también tambien este esta estos estas ese esa eso esto aquel aquella fue ser han ha he hay era eran está estan están the of and to in is are for on with as by at from an be this that it or".split(" "));
+
+export function compactarTexto(text, maxWords = 1500) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  const words = clean.split(" ");
+  if (words.length <= maxWords) return clean;
+  const freq = {};
+  for (const w of words) {
+    const k = w.toLowerCase().replace(/[^a-záéíóúñü0-9]/gi, "");
+    if (k.length > 3 && !STOP_REC.has(k)) freq[k] = (freq[k] || 0) + 1;
+  }
+  const sentences = clean.match(/[^.!?]+[.!?]+/g) || [clean];
+  const scored = sentences.map((s, i) => {
+    let score = 0;
+    for (const w of s.toLowerCase().split(/\W+/)) if (freq[w]) score += freq[w];
+    return { s: s.trim(), i, score: score / Math.max(1, s.split(" ").length) };
+  });
+  const picked = [];
+  let count = 0;
+  for (const x of [...scored].sort((a, b) => b.score - a.score)) {
+    const n = x.s.split(" ").length;
+    if (count + n > maxWords) continue;
+    picked.push(x); count += n;
+    if (count >= maxWords) break;
+  }
+  return picked.sort((a, b) => a.i - b.i).map((x) => x.s).join(" ");
+}
+
+export function tipoDeUrl(u) {
+  if (/github\.com\/[^/]+\/[^/]+/.test(u)) return "github";
+  if (/youtube\.com|youtu\.be/.test(u)) return "video-youtube";
+  if (/tiktok\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|threads\.net/.test(u)) return "red-social";
+  if (/\.(mp4|webm|mov)(\?|$)/i.test(u)) return "video";
+  if (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(u)) return "imagen";
+  return "pagina";
+}
+
+async function recolectarGithub(u, signal) {
+  const m = /github\.com\/([^/]+)\/([^/#?]+)/.exec(u);
+  if (!m) return null;
+  const repo = m[1] + "/" + m[2].replace(/\.git$/, "");
+  const parts = ["REPO DE GITHUB: " + repo];
+  try {
+    const info = await (await fetch("https://api.github.com/repos/" + repo, { signal })).json();
+    if (info.description) parts.push("Descripción: " + info.description);
+    if (info.language) parts.push("Lenguaje principal: " + info.language + " · ⭐ " + (info.stargazers_count || 0) + " · rama: " + (info.default_branch || "main"));
+    const tree = await (await fetch("https://api.github.com/repos/" + repo + "/git/trees/" + (info.default_branch || "main") + "?recursive=1", { signal })).json();
+    const files = (tree.tree || []).filter((t) => t.type === "blob").map((t) => t.path).slice(0, 120);
+    if (files.length) parts.push("Archivos del repo:\n" + files.join("\n"));
+  } catch (e) { if (signal?.aborted) throw e; }
+  try {
+    const readme = await (await fetch("https://raw.githubusercontent.com/" + repo + "/HEAD/README.md", { signal })).text();
+    if (readme && !/404/.test(readme.slice(0, 20))) parts.push("README:\n" + readme.slice(0, 12000));
+  } catch (e) { if (signal?.aborted) throw e; }
+  return parts.length > 1 ? { ok: true, text: parts.join("\n\n"), title: repo, via: "github", tipo: "github" } : null;
+}
+
+export async function recolectarUrl(url, signal = null) {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return { ok: false, text: "", title: "", error: "URL no válida" };
+  const tipo = tipoDeUrl(u);
+  if (tipo === "github") { const g = await recolectarGithub(u, signal); if (g) return g; }
+  if (tipo === "imagen") return { ok: true, text: "IMAGEN directa: " + u + "\nAnaliza la imagen adjunta en la sala: qué se ve, qué programa o idea muestra, cómo está hecho y qué se puede aprender/aplicar.", title: u, via: "imagen", tipo, image: u };
+  if (tipo === "video") return { ok: true, text: "VIDEO directo: " + u + "\nNo se puede ver el video completo sin gastar mucho; analiza por el nombre, la página que lo contiene y pide a Alfredo capturas clave si hace falta el detalle cuadro por cuadro.", title: u, via: "video", tipo };
+  // fetch directo + DOMParser: texto útil + metadatos (video, redes, imágenes)
+  try {
+    const res = await fetch(u, { signal });
+    if (res.ok) {
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const meta = (sel) => doc.querySelector(sel)?.getAttribute("content")?.trim() || "";
+      const title = meta('meta[property="og:title"]') || (doc.querySelector("title")?.textContent || "").trim();
+      const desc = meta('meta[property="og:description"]') || meta('meta[name="description"]');
+      const ogImage = meta('meta[property="og:image"]');
+      const ogVideo = meta('meta[property="og:video"]') || meta('meta[property="og:video:url"]');
+      doc.querySelectorAll("script,style,nav,header,footer,aside,form,iframe,noscript").forEach((el) => el.remove());
+      const parts = [...doc.querySelectorAll("h1,h2,h3,p,li,figcaption,blockquote")].map((el) => el.textContent.replace(/\s+/g, " ").trim()).filter((t) => t.length > 30);
+      const alts = [...doc.querySelectorAll("img[alt]")].map((el) => el.getAttribute("alt").trim()).filter((t) => t.length > 15).slice(0, 20);
+      const head = ["TIPO: " + tipo, title && "Título: " + title, desc && "Descripción: " + desc, ogVideo && "Video: " + ogVideo, alts.length && "Imágenes (alt): " + alts.join(" | ")].filter(Boolean).join("\n");
+      const text = head + "\n\n" + [...new Set(parts)].join("\n");
+      if (text.length > 200) return { ok: true, text, title, via: "directo", tipo, image: ogImage || "" };
+    }
+  } catch (e) { if (signal?.aborted) throw e; }
+  const page = await fetchPage(u, signal);
+  if (page.ok) return { ok: true, text: "TIPO: " + tipo + "\n\n" + page.text, title: u, via: "lector", tipo };
+  return { ok: false, text: "", title: "", error: page.text || "No se pudo recolectar" };
+}
+
+export function archivoGuardar(entry) {
+  try {
+    const all = JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]");
+    all.unshift({ ...entry, at: Date.now() });
+    localStorage.setItem(ARCHIVO_KEY, JSON.stringify(all.slice(0, 60)));
+  } catch { /* archivo lleno: no rompe la sala */ }
+}
+export function archivoBuscar(query, limit = 2) {
+  try {
+    const all = JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]");
+    const keys = String(query || "").toLowerCase().split(/\W+/).filter((w) => w.length > 3 && !STOP_REC.has(w));
+    if (!keys.length) return [];
+    return all.map((e) => {
+      const hay = ((e.title || "") + " " + (e.tags || []).join(" ") + " " + (e.text || "")).toLowerCase();
+      return { e, score: keys.filter((k) => hay.includes(k)).length };
+    }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.e);
+  } catch { return []; }
+}
+export function archivoListar() {
+  try { return JSON.parse(localStorage.getItem(ARCHIVO_KEY) || "[]"); } catch { return []; }
 }

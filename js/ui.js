@@ -1,10 +1,10 @@
-// Sala IA v3 — Interfaz minimalista, ciclo continuo, imágenes y herramientas.
+// Sala IA v4.9 — Casa ordenada: menú general, crear, biblioteca y ajustes por alcance.
 import {
   loadApiKeys, saveApiKeys, countConfiguredKeys, testAllKeys, loadApiPrefs, saveApiPrefs, OPENROUTER_DEFAULT_MODEL
 } from "./api.js";
 import {
   loadState, saveState, getActiveRoom, createRoomFromPreset, newAgentFrom, trimRoom,
-  exportBackup, importBackup, roomToText, uid, MAX_AGENTS
+  exportBackup, importBackup, roomToText, uid, MAX_AGENTS, agentMemoryStats, recallAgentMemory, forgetAgentMemory
 } from "./store.js";
 import { ROOM_PRESETS, MODES, LENGTHS, DELAYS, STARTER_TOPICS, AGENT_COLORS, AGENT_EMOJIS } from "./templates.js";
 import { activeAgents, pickNextSpeaker, runAgentTurn, runHybridTurn, HYBRID_SPEAKER, planTurn } from "./engine.js";
@@ -12,7 +12,7 @@ import {
   getEvolution, LEVELS, levelLabel, getOps, modelTable, costSummary, CAP_LABEL, genomeList, architectureCompare,
   applyProposal, discardProposal, revertToVersion, saveVersion, addProposal, recordUserIntervention, noteTurnError, omegaView
 } from "./evolution.js";
-import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks } from "./tools.js";
+import { toolsEnabled, setToolsEnabled, voteTally, pizarraCount, pizarraSummaryText, addTasksFromText, pendingTasks, recolectarUrl, compactarTexto, archivoGuardar, archivoListar } from "./tools.js";
 import {
   openViewer, compressWithLib, snapshotImages, backupImagesToIdb, restoreImagesFromIdb, pruneIdbImages, idbImageStats,
   searchHistory, renderMarkdownSafe, shareText, shareFile
@@ -33,8 +33,13 @@ import {
 
 const state = loadState();
 let deferredInstallPrompt = null;
-let sheetKind = null; // settings | pizarra | rooms
-let sheetTab = "sala";
+let sheetKind = null; // home | create | library | general | room-settings | room-menu | pizarra | evo | ensayo | camino
+let sheetTab = "salas";
+let lastSheetFocus = null;
+let lastModalFocus = null;
+let createDraft = { topic: "", preset: "blanco" };
+let ensayoView = "new"; // new | library | detail
+let caminoView = "new"; // new | library | detail
 let pendingImage = null; // dataURL comprimida
 let seedBusy = false;
 let seedOpenChain = null;
@@ -111,19 +116,28 @@ function fmtDate(ts) {
 /* ---------------- Modal ---------------- */
 function openModal(html) {
   const m = $("#modal");
+  lastModalFocus = document.activeElement;
   m.innerHTML = html;
   m.classList.remove("hidden");
   $("#modal-backdrop").classList.remove("hidden");
+  requestAnimationFrame(() => {
+    const first = m.querySelector("input, textarea, select, button");
+    if (first) first.focus();
+  });
 }
 function closeModal() {
   $("#modal").classList.add("hidden");
   $("#modal-backdrop").classList.add("hidden");
+  if (lastModalFocus && document.contains(lastModalFocus)) lastModalFocus.focus();
+  lastModalFocus = null;
 }
 
 
 
 /* ---------------- 🧭 El Camino (v4.6) ---------------- */
-function openCamino() {
+function openCamino(view = "new") {
+  caminoView = view;
+  if (view === "new") caminoCurrentId = null;
   if (loop.status === "running") toast("La sala está platicando. Toca ⏸ Pausar o ⏹ Detener y luego abre 🧭 El Camino.");
   openSheet("camino");
 }
@@ -233,12 +247,12 @@ function caminoSheetHtml() {
       '<details class="cam-draft-factors"><summary>⚖️ Factores (opcional: si los dejas vacíos, se proponen solos)</summary>' +
       camFactorsHtml({ factors: caminoDraft.factors, factorsSource: "tuyo" }, "draft", true) + '</details>' +
       '<button class="btn btn-primary btn-full" data-action="camino-start" ' + (caminoBusy ? "disabled" : "") + '>🧭 Armar camino</button></div>';
-    body += '<h3 class="ens-list-title">📚 Caminos guardados (' + list.length + ')</h3>';
-    body += list.length ? list.map(camCardHtml).join("") : '<div class="card"><div class="small muted">Todavía no hay caminos.</div></div>';
+    if (caminoView === "library") { body = '<div class="row between section-head"><h3>📚 Caminos guardados (' + list.length + ')</h3><button class="btn btn-sm btn-primary" data-action="create-camino">➕ Nuevo</button></div>' + (list.length ? list.map(camCardHtml).join("") : '<div class="card"><div class="small muted">Todavía no hay caminos.</div></div>'); }
   } else {
     const c = cur;
     const running = caminoBusy && caminoRunningId === c.id;
-    body += '<div class="card cam-hero"><div class="row between"><h3 style="margin:0">🧭 Camino</h3><button class="btn btn-sm" data-action="camino-new">➕ Nuevo</button></div>' +
+    body += '<div class="sheet-back-row"><button class="btn btn-sm" data-action="open-library" data-tab="caminos">← Biblioteca</button><button class="btn btn-sm" data-action="camino-new">➕ Nuevo</button></div>';
+    body += '<div class="card cam-hero"><h3 style="margin:0">🧭 Camino</h3>' +
       '<div class="ens-plan"><b>🎯 Meta:</b><div class="ens-text">' + esc(c.meta) + '</div></div>' +
       '<div class="ens-plan"><b>📍 Punto actual:</b><div class="ens-text">' + esc(c.punto) + '</div></div>' +
       (c.contexto ? '<div class="ens-plan"><b>🗒️ Contexto:</b><div class="ens-text">' + esc(c.contexto) + '</div></div>' : "") +
@@ -453,7 +467,9 @@ function saveCaminoFactors(id) {
 }
 
 /* ---------------- 🎭 El Ensayo (v4.5) ---------------- */
-function openEnsayo() {
+function openEnsayo(view = "new") {
+  ensayoView = view;
+  if (view === "new") ensayoCurrentId = null;
   if (loop.status === "running") {
     toast("La sala está platicando. Toca ⏸ Pausar o ⏹ Detener y luego abre 🎭 El Ensayo.");
   }
@@ -492,7 +508,7 @@ function ensayoSheetHtml() {
   const keysOk = ensayoHasKeys();
   let body = "";
 
-  const noKeysNote = keysOk ? "" : `<div class="ens-nokeys">🔑 No tienes llaves puestas, así que la IA no puede contestar. El ensayo se hará <b>sin IA</b>: respuestas de ejemplo marcadas "(sin IA)". Para que los personajes contesten de verdad, pon tus llaves gratis en ⚙️ Ajustes → 🔑 Llaves.</div>`;
+  const noKeysNote = keysOk ? "" : `<div class="ens-nokeys">🔑 No tienes llaves puestas, así que la IA no puede contestar. El ensayo se hará <b>sin IA</b>: respuestas de ejemplo marcadas "(sin IA)". Para que los personajes contesten de verdad, pon tus llaves gratis en 🏠 Menú general → ⚙️ Ajustes generales → 🔑 APIs.</div>`;
 
   if (!cur) {
     const examples = [
@@ -509,13 +525,16 @@ function ensayoSheetHtml() {
       <div class="ens-examples">${examples.map((x) => `<button class="chip" data-action="ensayo-example" data-text="${esc(x)}">${esc(x)}</button>`).join("")}</div>
       <button class="btn btn-primary btn-full" data-action="ensayo-start" ${ensayoBusy ? "disabled" : ""}>${ensayoBusy ? "⏳ Ensayando…" : "🎭 Empezar ensayo"}</button>
     </div>`;
-    body += `<h3 class="ens-list-title">📚 Ensayos guardados (${list.length})</h3>`;
-    body += list.length ? list.map((e) => ensayoCardHtml(e)).join("") : `<div class="card"><div class="small muted">Todavía no hay ensayos. Escribe algo arriba y toca 🎭 Empezar ensayo.</div></div>`;
+    if (ensayoView === "library") {
+      body = `<div class="row between section-head"><h3>📚 Ensayos guardados (${list.length})</h3><button class="btn btn-sm btn-primary" data-action="create-ensayo">➕ Nuevo</button></div>` +
+        (list.length ? list.map((e) => ensayoCardHtml(e)).join("") : `<div class="card"><div class="small muted">Todavía no hay ensayos.</div></div>`);
+    }
   } else {
     const e = cur;
     const done = e.status === "done";
     body += `<div class="card ens-hero">
-      <div class="row between"><h3 style="margin:0">🎭 Ensayo</h3><button class="btn btn-sm" data-action="ensayo-new">➕ Nuevo</button></div>
+      <div class="sheet-back-row"><button class="btn btn-sm" data-action="open-library" data-tab="ensayos">← Biblioteca</button><button class="btn btn-sm" data-action="ensayo-new">➕ Nuevo</button></div>
+      <h3 style="margin:0">🎭 Ensayo</h3>
       <div class="ens-plan"><b>✍️ Lo que vas a hacer o decir:</b><div class="ens-text">${esc(e.plan)}</div></div>
       ${e.method === "local" ? `<div class="ens-nokeys">🔑 Este ensayo tiene partes <b>sin IA</b> (no había llaves o la IA no respondió). Las respuestas marcadas "(sin IA)" son ejemplos generales.</div>` : ""}
     </div>`;
@@ -647,11 +666,10 @@ async function finishEnsayo() {
 /* ---------------- Encabezado ---------------- */
 function updateHeader() {
   const r = room();
-  $("#room-pill").textContent = r.emoji || "💬";
-  $("#room-pill").title = r.name;
+  const title = $("#room-title");
+  if (title) title.textContent = `${r.emoji || "💬"} ${r.name}`;
   const inp = $("#topic-input");
-  if (document.activeElement !== inp) inp.value = r.topic || "";
-  $("#api-dot").classList.toggle("ok", countConfiguredKeys().total > 0);
+  if (inp && document.activeElement !== inp) inp.value = r.topic || "";
   updatePizarraBadge();
 }
 
@@ -671,7 +689,6 @@ function renderAgentBar() {
       return `<button class="agent-chip ${a.muted ? "muted" : ""} ${speaking ? "speaking" : ""} ${next ? "next" : ""}" style="--c:${esc(a.color)}" data-action="give-word" data-id="${a.id}" title="Darle la palabra a ${esc(a.name)}">${avatarHtml(a, "av-chip")} ${esc(a.name)}${next ? " 👆" : ""}</button>`;
     })
     .join("") +
-    evoChipHtml() +
     `<span class="live-mini"><span class="dot-live" id="status-dot"></span><span id="status-text">Listo</span><span id="status-turns"></span></span>`;
 }
 
@@ -769,8 +786,8 @@ function emptyHtml() {
   const suggestHtml = match
     ? `<div class="seed-suggest"><div><b>🌱 Tienes una semilla de este tema (v${esc(match.version || 1)})</b><div class="small muted">${esc(match.topic)}</div></div><button class="btn btn-sm btn-primary" data-action="plant-here" data-id="${esc(match.id)}">🌱 Plantar aquí</button></div>`
     : "";
-  return `<div class="empty">${suggestHtml}<span class="big">💬</span><b>Escribe un tema arriba</b> y toca <b>▶ Iniciar</b>.<br>Los agentes platican hasta que tú toques <b>⏹ Detener</b>.<br>Con 📷 les mandas una foto y todos la ven.
-    ${keys.total === 0 ? `<br><br><button class="btn btn-primary" data-action="open-settings" data-tab="llaves">🔑 Pega tus llaves gratis</button>` : ""}
+  return `<div class="empty">${suggestHtml}<span class="big" aria-hidden="true">💬</span><b>Escribe un tema arriba</b> y toca <b>▶ Iniciar</b>.<br>Los agentes platican hasta que tú toques <b>⏹</b>.<br>Con 📷 les mandas una foto y todos la ven.
+    <div class="empty-actions"><button class="btn btn-primary" data-action="open-create">＋ Nueva plática</button>${keys.total === 0 ? `<button class="btn" data-action="open-general" data-tab="apis">🔑 Pega tus llaves gratis</button>` : ""}</div>
     <div class="starter-chips">${STARTER_TOPICS.slice(0, 6).map((t) => `<button data-action="pick-topic" data-topic="${esc(t)}">${esc(t)}</button>`).join("")}</div></div>`;
 }
 
@@ -846,16 +863,18 @@ window.addEventListener("scroll", () => {
 
 /* ---------------- Dock ---------------- */
 function updateControls() {
-  const start = $("#btn-start");
-  const pause = $("#btn-pause");
+  const primary = $("#btn-primary");
   const stop = $("#btn-stop");
+  const step = $("#btn-step");
+  if (!primary || !stop || !step) return;
   const running = loop.status === "running";
   const paused = loop.status === "paused";
-  start.disabled = running;
-  start.textContent = paused ? "▶ Seguir" : "▶ Iniciar";
-  pause.disabled = loop.status === "idle";
-  pause.textContent = paused ? "▶ Seguir" : "⏸ Pausar";
+  primary.dataset.action = running ? "pause-resume" : "start";
+  primary.textContent = running ? "⏸ Pausar" : paused ? "▶ Seguir" : "▶ Iniciar";
+  primary.setAttribute("aria-label", running ? "Pausar la plática" : paused ? "Seguir la plática" : "Iniciar la plática");
+  primary.classList.toggle("is-pause", running);
   stop.disabled = loop.status === "idle" && !loop.busy;
+  step.disabled = running || loop.busy;
 }
 
 function updateStatus() {
@@ -1047,8 +1066,8 @@ function ensureReady() {
     return false;
   }
   if (countConfiguredKeys().total === 0) {
-    toast("🔑 Todavía no tienes llaves. Pégalas en ⚙️ → Llaves.", "bad");
-    openSheet("settings", "llaves");
+    toast("🔑 Todavía no tienes llaves. Pégalas en Ajustes generales → APIs.", "bad");
+    openSheet("general", "apis");
     return false;
   }
   return true;
@@ -1104,13 +1123,13 @@ async function runSeedExtraction(targetRoom, { force = false, silent = false } =
     return null;
   }
   seedBusy = true;
-  if (sheetKind === "pizarra") renderSheet();
+  if (sheetKind === "pizarra" || sheetKind === "library") renderSheet();
   try {
     const res = await createSeedFromRoom(state, targetRoom, { force });
     if (res && res.ok && res.seed) {
       persist();
       if (!res.reused) {
-        toast(`🌱 Semilla v${res.seed.version} guardada (📝 Pizarra → Semillas)`, "ok");
+        toast(`🌱 Semilla v${res.seed.version} guardada en Biblioteca → Semillas`, "ok");
       } else if (!silent) {
         toast(`🌱 Ya tenías la Semilla v${res.seed.version} de estos mensajes.`);
       }
@@ -1123,7 +1142,7 @@ async function runSeedExtraction(targetRoom, { force = false, silent = false } =
     return null;
   } finally {
     seedBusy = false;
-    if (sheetKind === "pizarra") renderSheet();
+    if (sheetKind === "pizarra" || sheetKind === "library") renderSheet();
   }
 }
 
@@ -1145,7 +1164,7 @@ function plantSeed(seed, inCurrentRoom = false) {
     r.updatedAt = Date.now();
   } else {
     const cur = room();
-    const nr = createRoomFromPreset(cur.presetId || "barrio", `${cur.name}`);
+    const nr = createRoomFromPreset(cur.presetId || "blanco", `${cur.name}`);
     nr.topic = seed.topic || "";
     nr.mode = cur.mode || nr.mode;
     nr.length = cur.length || nr.length;
@@ -1508,6 +1527,7 @@ function imageLinksFor(g) {
   const e = encodeURIComponent(g.query || "");
   return [
     { label: "🔍 Google Imágenes", url: "https://www.google.com/search?tbm=isch&safe=active&q=" + e },
+    { label: "📌 Pinterest", url: "https://www.pinterest.com/search/pins/?q=" + e },
     { label: "🦆 DuckDuckGo Imágenes", url: "https://duckduckgo.com/?iax=images&ia=images&kp=1&q=" + e },
     { label: "🅱️ Bing Imágenes", url: "https://www.bing.com/images/search?adlt=strict&q=" + e }
   ];
@@ -1515,10 +1535,10 @@ function imageLinksFor(g) {
 function galleryHtml(m) {
   const g = m.gallery;
   if (!g) return "";
-  const imgs = (g.images || []).filter((x) => /^https:/.test(x.url || "")).slice(0, 3);
+  const imgs = (g.images || []).filter((x) => /^https:|^data:image\//.test(x.url || "")).slice(0, 4);
   const gUrl = /^https:\/\/www\.google\.com\//.test(g.googleUrl || "") ? g.googleUrl : "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(g.query || "");
   return `<div class="img-gallery">
-    ${imgs.length ? `<div class="img-strip">${imgs.map((x) => `<figure class="gal-item"><img src="${esc(x.url)}" data-full="${esc(x.full || x.url)}" alt="${esc(x.title || g.query)}" title="${esc(x.title || "")}" data-action="view-gallery" loading="lazy" referrerpolicy="no-referrer"><figcaption>${esc(String(x.title || "").slice(0, 40))}</figcaption></figure>`).join("")}</div>` : `<div class="small muted">🖼️ No encontré imagen directa para "${esc(g.query)}".</div>`}
+    ${imgs.length ? `<div class="img-strip">${imgs.map((x) => `<figure class="gal-item"><img src="${esc(x.url)}" data-full="${esc(x.full || x.url)}" alt="${esc(x.title || g.query)}" title="${esc(x.title || "")}" data-action="view-gallery" loading="lazy" referrerpolicy="no-referrer"><figcaption>${esc(String(x.title || "").slice(0, 40))}</figcaption></figure>`).join("")}</div>` : `<div class="small muted">🎨 Perchance no devolvió imagen para "${esc(g.query)}".</div>`}
     ${g.blocked ? `<div class="small muted">🚫 Imágenes no disponibles para esa búsqueda.</div>` : `<div class="search-links">${imageLinksFor(g).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`).join("")}</div>`}
     ${g.source && imgs.length ? `<span class="small muted"> · ${esc(g.source)}</span>` : ""}
   </div>`;
@@ -1572,20 +1592,29 @@ function isStopWord(text) {
 
 /* ---------------- Panel lateral ---------------- */
 function openSheet(kind, tab = null) {
+  if (!sheetKind) lastSheetFocus = document.activeElement;
   sheetKind = kind;
   if (tab) sheetTab = tab;
   $("#sheet").classList.remove("hidden");
   $("#sheet-backdrop").classList.remove("hidden");
+  document.body.classList.add("sheet-open");
   renderSheet();
+  requestAnimationFrame(() => {
+    const first = $("#sheet .sheet-close") || $("#sheet button, #sheet input, #sheet textarea");
+    if (first) first.focus({ preventScroll: true });
+  });
 }
 function closeSheet() {
   sheetKind = null;
   $("#sheet").classList.add("hidden");
   $("#sheet-backdrop").classList.add("hidden");
+  document.body.classList.remove("sheet-open");
+  if (lastSheetFocus && document.contains(lastSheetFocus)) lastSheetFocus.focus({ preventScroll: true });
+  lastSheetFocus = null;
 }
 
 function sheetShell(title, tabs, body) {
-  return `<div class="sheet-head"><h2>${title}</h2><button class="sheet-close" data-action="close-sheet" aria-label="Cerrar">✕</button></div>
+  return `<div class="sheet-head"><h2 id="sheet-title">${title}</h2><button class="sheet-close" data-action="close-sheet" aria-label="Cerrar">✕</button></div>
     ${tabs ? `<div class="sheet-tabs">${tabs.map(([k, l]) => `<button class="${sheetTab === k ? "active" : ""}" data-action="sheet-tab" data-tab="${k}">${l}</button>`).join("")}</div>` : ""}
     <div class="sheet-body">${body}</div>`;
 }
@@ -1594,9 +1623,15 @@ function renderSheet() {
   const el = $("#sheet");
   if (!sheetKind) return;
   const scroll = el.querySelector(".sheet-body")?.scrollTop || 0;
-  if (sheetKind === "settings") el.innerHTML = settingsSheetHtml();
+  if (sheetKind === "home") el.innerHTML = homeSheetHtml();
+  else if (sheetKind === "create") el.innerHTML = createSheetHtml();
+  else if (sheetKind === "library") el.innerHTML = librarySheetHtml();
+  else if (sheetKind === "general") el.innerHTML = generalSettingsHtml();
+  else if (sheetKind === "room-settings") el.innerHTML = roomSettingsSheetHtml();
+  else if (sheetKind === "room-menu") el.innerHTML = roomMenuHtml();
+  else if (sheetKind === "settings") el.innerHTML = roomSettingsSheetHtml();
   else if (sheetKind === "pizarra") el.innerHTML = pizarraSheetHtml();
-  else if (sheetKind === "rooms") el.innerHTML = roomsSheetHtml();
+  else if (sheetKind === "rooms") el.innerHTML = librarySheetHtml();
   else if (sheetKind === "evo") el.innerHTML = evoSheetHtml();
   else if (sheetKind === "ensayo") { captureEnsayoDrafts(); el.innerHTML = ensayoSheetHtml(); }
   else if (sheetKind === "camino") { captureCaminoDrafts(); el.innerHTML = caminoSheetHtml(); }
@@ -1625,21 +1660,207 @@ function renderSheet() {
   }
 }
 
-function settingsSheetHtml() {
-  const tabs = [["sala", "🎛️ Sala"], ["agentes", "🧑‍🤝‍🧑 Agentes"], ["llaves", "🔑 Llaves"], ["mas", "⋯ Más"]];
+
+/* ---------------- 🏠 Casa ordenada (v4.9) ----------------
+   Dos alcances, menús cortos:
+   - General: crear, biblioteca y ajustes de toda la app (APIs, datos, avanzado).
+   - Sala: ajustes rápidos, agentes, pizarra y acciones de ESA plática. */
+function menuRow(action, icon, title, sub = "", tab = "", badge = "") {
+  return `<button class="menu-row" data-action="${action}"${tab ? ` data-tab="${esc(tab)}"` : ""}>
+    <span class="menu-icon" aria-hidden="true">${icon}</span>
+    <span class="menu-copy"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>
+    ${badge ? `<span class="menu-badge">${esc(badge)}</span>` : ""}
+    <span class="menu-chevron" aria-hidden="true">›</span>
+  </button>`;
+}
+
+function libraryCounts() {
+  return {
+    salas: state.rooms.length,
+    ensayos: ensureEnsayos(state).length,
+    caminos: ensureCaminos(state).length,
+    semillas: ensureSeeds(state).length,
+    entregables: state.rooms.reduce((n, r) => n + (r.deliverables || []).length, 0)
+  };
+}
+
+function homeSheetHtml() {
+  const c = libraryCounts();
+  const keys = countConfiguredKeys();
+  const r = room();
+  const body = `
+    <p class="sheet-intro">Todo en su cuarto, sin dar vueltas.</p>
+    <section class="menu-section" aria-labelledby="home-create-h">
+      <h3 id="home-create-h">Crear</h3>
+      <div class="menu-list">
+        ${menuRow("open-create", "＋", "Crear algo nuevo", "Plática, ensayo o camino")}
+      </div>
+    </section>
+    <section class="menu-section" aria-labelledby="home-library-h">
+      <h3 id="home-library-h">Tus cosas</h3>
+      <div class="menu-list">
+        ${menuRow("open-library", "💬", "Salas", "Tus pláticas guardadas", "salas", String(c.salas))}
+        ${menuRow("open-library", "🎭", "Ensayos", "Lo que practicaste antes de hacerlo", "ensayos", String(c.ensayos))}
+        ${menuRow("open-library", "🧭", "Caminos", "Metas y rutas guardadas", "caminos", String(c.caminos))}
+        ${menuRow("open-library", "🌱", "Semillas", "Ideas destiladas para seguir creciendo", "semillas", String(c.semillas))}
+        ${menuRow("open-library", "🔎", "Buscar y entregables", "Encuentra mensajes y trabajos terminados", "buscar", String(c.entregables))}
+      </div>
+    </section>
+    <section class="menu-section" aria-labelledby="home-general-h">
+      <h3 id="home-general-h">General</h3>
+      <div class="menu-list">
+        ${menuRow("open-general", "⚙️", "Ajustes generales", keys.total ? `${keys.total} llave${keys.total === 1 ? "" : "s"} configurada${keys.total === 1 ? "" : "s"} · datos y app` : "APIs, datos y app", "apis", keys.total ? "" : "Faltan llaves")}
+      </div>
+    </section>`;
+  return sheetShell("🏠 Menú general", null, body);
+}
+
+function createSheetHtml() {
+  const preset = ROOM_PRESETS[createDraft.preset] || ROOM_PRESETS.blanco;
+  const body = `
+    <p class="sheet-intro">Empieza aquí, sin buscar la puerta.</p>
+    <section class="card create-hero" aria-labelledby="create-chat-h">
+      <h3 id="create-chat-h">💬 Nueva plática</h3>
+      <label class="field-label" for="create-topic">1. Tema</label>
+      <textarea id="create-topic" class="text-input ens-input" rows="2" maxlength="300" placeholder="Ej. ¿Vale la pena emprender en 2027?">${esc(createDraft.topic)}</textarea>
+      <div class="field-label" id="create-preset-label">2. Plantilla y agentes</div>
+      <div class="preset-grid" role="group" aria-labelledby="create-preset-label">
+        ${Object.values(ROOM_PRESETS).map((pr) => `<button class="preset ${pr.id === preset.id ? "active" : ""}" data-action="create-preset" data-preset="${pr.id}" aria-pressed="${pr.id === preset.id}"><span class="pe" aria-hidden="true">${pr.emoji}</span><b>${esc(pr.name)}</b><small>${esc(pr.desc)}</small></button>`).join("")}
+      </div>
+      <div class="create-agents" aria-label="Agentes de la plantilla elegida">
+        ${preset.agents.map((a) => `<span class="create-agent" style="--c:${esc(a.color)}"><span aria-hidden="true">${esc(a.emoji)}</span> ${esc(a.name)}</span>`).join("")}
+      </div>
+      <p class="help">3. Entras a la sala y tocas <b>▶ Iniciar</b>. Ahí mismo puedes ajustar ambiente, ritmo y agentes.</p>
+      <button class="btn btn-primary btn-full btn-lg" data-action="create-room-flow">Crear sala y entrar</button>
+    </section>
+    <section class="menu-section" aria-labelledby="create-more-h">
+      <h3 id="create-more-h">También puedes crear</h3>
+      <div class="menu-list">
+        ${menuRow("create-ensayo", "🎭", "Nuevo ensayo", "Practica algo antes de hacerlo en la vida real")}
+        ${menuRow("create-camino", "🧭", "Nuevo camino", "Arma una ruta paso a paso hacia una meta")}
+      </div>
+    </section>`;
+  return sheetShell("＋ Crear", null, body);
+}
+
+function roomsListHtml() {
+  const rooms = [...state.rooms].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return `<div class="row between section-head"><h3>💬 Tus salas (${rooms.length})</h3><button class="btn btn-sm btn-primary" data-action="open-create">＋ Nueva</button></div>` +
+    rooms.map((r) => {
+      const active = r.id === state.activeRoomId;
+      const n = r.messages.filter((m) => m.role === "agent").length;
+      return `<div class="card hist-item ${active ? "active" : ""}">
+        <div class="row between"><b>${esc(r.emoji || "💬")} ${esc(r.name)}</b>${active ? `<span class="active-dot">● Activa</span>` : ""}</div>
+        <div class="small">${r.topic ? esc(r.topic) : `<span class="muted">Sin tema</span>`}</div>
+        <div class="small muted">${n} mensajes · ${fmtDate(r.updatedAt)}</div>
+        <div class="row card-actions">
+          ${active ? `<button class="btn btn-sm btn-primary" data-action="close-sheet">Volver a esta sala</button>` : `<button class="btn btn-sm btn-primary" data-action="open-room" data-id="${r.id}">▶ Abrir</button>`}
+          <button class="btn btn-sm" data-action="dup-room" data-id="${r.id}">📑 Duplicar</button>
+          <button class="btn btn-sm btn-danger" data-action="delete-room" data-id="${r.id}">🗑️ Borrar</button>
+        </div></div>`;
+    }).join("");
+}
+
+function searchLibraryHtml() {
+  const delivs = state.rooms.flatMap((r) => (r.deliverables || []).map((d) => ({ d, roomName: r.name, roomEmoji: r.emoji }))).reverse();
+  return `<div class="card"><h3>🔎 Buscar en el historial</h3>
+      <label class="sr-only" for="hist-search">Buscar en todas tus salas</label>
+      <input id="hist-search" class="hist-search" type="search" placeholder="Busca una palabra en todas tus salas…" autocomplete="off" value="${esc(histQuery)}" />
+      <div id="hist-results" class="hist-results">${histResultsHtml(histQuery)}</div>
+      <span class="help">Encuentra mensajes, salas y entregables aunque escribas sin acentos o con algún error.</span></div>
+    <div class="row between section-head"><h3>📦 Entregables (${delivs.length})</h3></div>
+    ${delivs.length ? delivs.map(({ d, roomName, roomEmoji }) => `<div class="small muted deliverable-room">${esc(roomEmoji || "💬")} ${esc(roomName)}</div>` + deliverableCardHtml(d)).join("") : `<div class="card"><div class="small muted">Todavía no hay entregables terminados.</div></div>`}`;
+}
+
+function librarySheetHtml() {
+  const c = libraryCounts();
+  const tabs = [["salas", `💬 Salas (${c.salas})`], ["ensayos", `🎭 Ensayos (${c.ensayos})`], ["caminos", `🧭 Caminos (${c.caminos})`], ["semillas", `🌱 Semillas (${c.semillas})`], ["buscar", "🔎 Buscar"]];
+  if (!tabs.some(([k]) => k === sheetTab)) sheetTab = "salas";
+  let body = "";
+  if (sheetTab === "salas") body = roomsListHtml();
+  else if (sheetTab === "ensayos") {
+    const list = ensureEnsayos(state).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    body = `<div class="row between section-head"><h3>🎭 Ensayos guardados (${list.length})</h3><button class="btn btn-sm btn-primary" data-action="create-ensayo">➕ Nuevo</button></div>` +
+      (list.length ? list.map((e) => ensayoCardHtml(e)).join("") : `<div class="card"><div class="small muted">Todavía no hay ensayos.</div></div>`);
+  } else if (sheetTab === "caminos") {
+    const list = ensureCaminos(state).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    body = `<div class="row between section-head"><h3>🧭 Caminos guardados (${list.length})</h3><button class="btn btn-sm btn-primary" data-action="create-camino">➕ Nuevo</button></div>` +
+      (list.length ? list.map(camCardHtml).join("") : `<div class="card"><div class="small muted">Todavía no hay caminos.</div></div>`);
+  } else if (sheetTab === "semillas") body = semillasTabHtml();
+  else if (sheetTab === "buscar") body = searchLibraryHtml();
+  return sheetShell("🗂️ Biblioteca", tabs, body);
+}
+
+function generalSettingsHtml() {
+  const keys = countConfiguredKeys();
+  const body = `
+    <p class="sheet-intro">Lo que afecta a toda la app. Lo de cada plática vive dentro de su sala.</p>
+    <details class="settings-group" ${keys.total === 0 || sheetTab === "apis" ? "open" : ""}>
+      <summary><span>🔑 APIs y llaves</span><small>${keys.total ? `${keys.total} configurada${keys.total === 1 ? "" : "s"}` : "Faltan llaves"}</small></summary>
+      <div class="settings-group-body">${keysSettingsHtml()}</div>
+    </details>
+    <details class="settings-group">
+      <summary><span>💾 Datos y respaldo</span><small>Exportar o importar</small></summary>
+      <div class="settings-group-body">${dataSettingsHtml()}</div>
+    </details>
+    <details class="settings-group">
+      <summary><span>📲 App</span><small>Instalar y acerca de</small></summary>
+      <div class="settings-group-body">${appSettingsHtml()}</div>
+    </details>
+    <details class="settings-group">
+      <summary><span>🧬 Avanzado</span><small>Evolution X</small></summary>
+      <div class="settings-group-body">
+        <div class="card"><h3>🧬 Evolution X</h3>
+          <p class="small muted">Memoria, experimentos, rendimiento de modelos y versiones. Es el laboratorio de la casa: está aquí para no estorbar en la plática.</p>
+          <button class="btn btn-full" data-action="open-evo">Abrir Evolution X</button>
+        </div>
+      </div>
+    </details>`;
+  return sheetShell("⚙️ Ajustes generales", null, body);
+}
+
+function roomSettingsSheetHtml() {
+  const tabs = [["sala", "🎛️ Esta sala"], ["agentes", "🧑‍🤝‍🧑 Agentes"], ["pizarra", "📝 Pizarra"]];
   if (!tabs.some(([k]) => k === sheetTab)) sheetTab = "sala";
   let body = "";
   if (sheetTab === "sala") body = salaSettingsHtml();
-  if (sheetTab === "agentes") body = agentsSettingsHtml();
-  if (sheetTab === "llaves") body = keysSettingsHtml();
-  if (sheetTab === "mas") body = moreSettingsHtml();
-  return sheetShell("⚙️ Ajustes", tabs, body);
+  else if (sheetTab === "agentes") body = agentsSettingsHtml();
+  else if (sheetTab === "pizarra") return pizarraSheetHtml();
+  return sheetShell("🎛️ Ajustes de esta sala", tabs, body);
+}
+
+function roomMenuHtml() {
+  const r = room();
+  const body = `
+    <p class="sheet-intro">${esc(r.emoji || "💬")} <b>${esc(r.name)}</b>${r.topic ? ` · ${esc(r.topic)}` : ""}</p>
+    <div class="menu-list">
+      ${menuRow("open-room-settings", "🎛️", "Ajustes rápidos", "Ambiente, pausa, largo y orden", "sala")}
+      ${menuRow("open-room-settings", "🧑‍🤝‍🧑", "Agentes de esta sala", "Editar, silenciar o agregar", "agentes")}
+      ${menuRow("open-pizarra", "📝", "Pizarra y tareas", "Notas, votos y entregables", "pizarra", pizarraCount(r) ? String(pizarraCount(r)) : "")}
+      ${menuRow("open-pizarra", "🌱", "Semilla de esta sala", "Destilar o plantar una idea", "semillas")}
+      ${menuRow("rename-room", "✏️", "Renombrar sala")}
+      ${menuRow("share-conv", "📤", "Compartir conversación")}
+      ${menuRow("copy-conv", "📋", "Copiar conversación")}
+      ${menuRow("export-md", "⬇", "Exportar Markdown", "Archivo .md")}
+      ${menuRow("export-txt", "⬇", "Exportar texto", "Archivo .txt")}
+      ${menuRow("clear", "🧹", "Limpiar conversación", "Borra los mensajes de esta sala")}
+    </div>`;
+  return sheetShell("⋯ Esta sala", null, body);
+}
+
+function settingsSheetHtml() {
+  // Compatibilidad: los ajustes viejos ahora viven separados por alcance.
+  if (sheetTab === "llaves" || sheetTab === "mas" || sheetTab === "apis") return generalSettingsHtml();
+  return roomSettingsSheetHtml();
 }
 
 function salaSettingsHtml() {
   const r = room();
   const on = toolsEnabled();
+  const keys = countConfiguredKeys();
   return `
+    <p class="sheet-intro">Solo afecta a <b>${esc(r.name)}</b>. Las APIs están en Ajustes generales.</p>
+    ${keys.total === 0 ? `<div class="notice">🔑 Faltan llaves para que los agentes contesten. <button class="btn btn-sm" data-action="open-general" data-tab="apis">Ir a APIs</button></div>` : ""}
     <div class="card"><h3>Ambiente</h3><div class="seg">
       ${Object.entries(MODES).map(([k, m]) => `<button class="${r.mode === k ? "active" : ""}" data-action="set-mode" data-mode="${k}">${m.label}</button>`).join("")}
     </div></div>
@@ -1655,13 +1876,10 @@ function salaSettingsHtml() {
     </div><span class="help">Toca un agente arriba de la conversación para darle la palabra.</span></div>
     <div class="card"><div class="switch-row"><div><h3 style="margin:0">🛠️ Herramientas</h3><span class="help">Buscar en internet, calculadora, pizarra y votos.</span></div>
       <button class="switch ${on ? "on" : ""}" data-action="toggle-tools" aria-label="Herramientas"></button></div></div>
-    <div class="card"><h3>Conversación</h3><div class="row">
-      <button class="btn" data-action="copy-conv">📋 Copiar</button>
-      <button class="btn" data-action="export-md">⬇ .md</button>
-      <button class="btn" data-action="export-txt">⬇ .txt</button>
-      <button class="btn" data-action="share-conv">📤 Compartir</button>
-      <button class="btn btn-danger" data-action="clear">🧹 Limpiar</button>
-    </div></div>`;
+    <div class="card"><h3>🕷️ Recolector web libre</h3>
+      <p class="small muted">Pega una URL: recolecta solo el texto útil, lo compacta en tu cel (cero tokens), un solo agente lo analiza y queda guardado en tu archivo local. Sin filtros.</p>
+      <button class="btn btn-full" data-action="open-recolector">🕷️ Recolectar una página</button></div>
+    `;
 }
 
 function agentsSettingsHtml() {
@@ -1695,14 +1913,14 @@ function keysSettingsHtml() {
       <h3>🔑 Tus llaves gratis</h3>
       <p class="small muted">Se guardan solo en este celular. Tienes ${c.groq} Groq · ${c.gemini} Gemini · ${c.openrouter} OpenRouter.</p>
       ${c.total === 0 ? `<div class="notice">Consigue una gratis en <b>console.groq.com</b> o <b>aistudio.google.com</b> y pégala aquí.</div>` : ""}
-      <div class="form-group"><label>Groq (una por línea)</label>
+      <div class="form-group"><label for="api-groq">Groq (una por línea)</label>
         <textarea id="api-groq" class="textarea-input mono" rows="4" placeholder="Pega tus llaves de Groq">${esc(k.groqKeys.join("\n"))}</textarea></div>
-      <div class="form-group"><label>Gemini (una por línea)</label>
+      <div class="form-group"><label for="api-gemini">Gemini (una por línea)</label>
         <textarea id="api-gemini" class="textarea-input mono" rows="3" placeholder="Pega tus llaves de Gemini">${esc(k.geminiKeys.join("\n"))}</textarea></div>
-      <div class="form-group"><label>OpenRouter (opcional)</label>
+      <div class="form-group"><label for="api-openrouter">OpenRouter (opcional)</label>
         <input id="api-openrouter" type="password" class="text-input mono" value="${esc(k.openRouterKey)}" placeholder="Opcional" autocomplete="off" />
         <input id="api-or-model" class="text-input mono" style="margin-top:6px" value="${esc(prefs.openRouterModel)}" /></div>
-      <div class="form-group"><label>Proveedor preferido</label>
+      <div class="form-group"><label for="api-pref">Proveedor preferido</label>
         <select id="api-pref" class="select-input">
           <option value="auto" ${prefs.preferredProvider === "auto" ? "selected" : ""}>Automático</option>
           <option value="groq" ${prefs.preferredProvider === "groq" ? "selected" : ""}>Groq primero</option>
@@ -1717,22 +1935,33 @@ function keysSettingsHtml() {
     </div>`;
 }
 
-function moreSettingsHtml() {
+function dataSettingsHtml() {
   return `
-    <div class="card"><h3>🗂️ Salas</h3><button class="btn" data-action="open-rooms">Ver salas guardadas</button></div>
-    <div class="card"><h3>📲 Instalar como app</h3>
-      <button class="btn install-pwa-btn" data-action="install-pwa">📲 Instalar</button>
-      <p class="help">Si no aparece: en Chrome toca ⋮ → Instalar app.</p></div>
     <div class="card"><h3>💾 Respaldo</h3>
-      <p class="small muted">Salas, agentes e historial. No incluye tus llaves.</p>
+      <p class="small muted">Salas, agentes, ensayos, caminos, semillas e historial. No incluye tus llaves.</p>
       <div class="row">
         <button class="btn" data-action="backup-export">⬇ Exportar JSON</button>
         <button class="btn" data-action="share-backup">📤 Compartir respaldo</button>
         <label class="btn">⬆ Importar<input id="backup-file" type="file" accept="application/json,.json" class="hidden" /></label>
       </div>
-      <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.8.0</h3>
-      <p class="small muted">Varios agentes platican del tema que pongas hasta que toques ⏹ Detener. Puedes meter cuchara o mandar fotos con 📷, y ellos usan herramientas: 🔍 buscar, 🧮 calcular, 📝 pizarra y 🗳️ votos. Nuevos ambientes: 🧬 Híbrido (varias mentes, una sola voz) y 🤖 Autónomo (el equipo trabaja las tareas que tú pongas en 📝 Pizarra).</p></div>`;
+      <p class="help" id="idb-stats">📷 Las fotos también se guardan aparte para que no se borren si falta espacio.</p></div>`;
+}
+
+function appSettingsHtml() {
+  return `
+    <div class="card"><h3>📲 Instalar como app</h3>
+      <button class="btn install-pwa-btn" data-action="install-pwa">📲 Instalar</button>
+      <p class="help">Si no aparece: en Chrome toca ⋮ → Instalar app.</p></div>
+    <div class="card"><h3>🪞 Autoevaluación de la casa</h3>
+      <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
+      <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
+    <div class="card"><h3>🎨 Generador de imágenes de la casa</h3><p class="small muted">Hecho por nosotros: Casual Photo, Square, 4 imágenes, sin filtro PG-13 y anti-deformaciones.</p><a class="btn" href="./generador.html" target="_blank" rel="noopener">🎨 Abrir generador</a></div>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.23</h3>
+      <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
+}
+
+function moreSettingsHtml() {
+  return dataSettingsHtml() + appSettingsHtml();
 }
 
 function seedCompareCardHtml() {
@@ -1830,9 +2059,9 @@ function semillasTabHtml() {
 function pizarraSheetHtml() {
   const r = room();
   const seedsCount = ensureSeeds(state).length;
-  const tabs = [["pizarra", "📝 Pizarra"], ["semillas", "🌱 Semillas" + (seedsCount ? " (" + seedsCount + ")" : "")]];
+  const tabs = [["pizarra", "📝 Pizarra"], ["semillas", "🌱 Semilla"]];
   if (!tabs.some(([k]) => k === sheetTab)) sheetTab = "pizarra";
-  if (sheetTab === "semillas") return sheetShell("📝 Pizarra y Semillas", tabs, semillasTabHtml());
+  if (sheetTab === "semillas") return sheetShell("🌱 Semilla de esta sala", tabs, semillasTabHtml());
 
   const tally = voteTally(r);
   const total = (r.votes || []).length;
@@ -1841,7 +2070,7 @@ function pizarraSheetHtml() {
   const pend = tasks.filter((t) => t.status !== "done").length;
   const delivs = [...(r.deliverables || [])].reverse();
   const draft = ($("#task-input")?.value) || "";
-  return sheetShell("📝 Pizarra y Semillas", tabs, `
+  return sheetShell("📝 Pizarra de esta sala", tabs, `
     <div class="card tasks-card"><div class="row between"><h3 style="margin:0">✅ Mis Tareas</h3><span class="small muted">${pend} pendiente${pend === 1 ? "" : "s"} · ${tasks.length - pend} hecha${tasks.length - pend === 1 ? "" : "s"}</span></div>
       <div class="task-add"><textarea id="task-input" class="textarea-input" rows="2" maxlength="1200" placeholder="Escribe una tarea (o varias, una por línea)">${esc(draft)}</textarea>
         <button class="btn btn-primary" data-action="add-task">➕ Agregar</button></div>
@@ -1884,29 +2113,8 @@ function histResultsHtml(q) {
 }
 
 function roomsSheetHtml() {
-  const rooms = [...state.rooms].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  return sheetShell("🗂️ Salas", null, `
-    <div class="card"><h3>Nueva sala</h3>
-      <div class="preset-grid">
-        ${Object.values(ROOM_PRESETS).map((p) => `<button class="preset" data-action="new-room" data-preset="${p.id}"><span class="pe">${p.emoji}</span><b>${esc(p.name)}</b><small>${esc(p.desc)}</small></button>`).join("")}
-      </div></div>
-    <div class="card"><h3>🔎 Buscar en el historial</h3>
-      <input id="hist-search" class="hist-search" type="search" placeholder="Busca una palabra en todas tus salas…" autocomplete="off" value="${esc(histQuery)}" />
-      <div id="hist-results" class="hist-results">${histResultsHtml(histQuery)}</div>
-      <span class="help">Encuentra mensajes, salas y entregables aunque escribas sin acentos o con algún error.</span></div>
-    ${rooms.map((r) => {
-      const active = r.id === state.activeRoomId;
-      const n = r.messages.filter((m) => m.role === "agent").length;
-      return `<div class="card hist-item ${active ? "active" : ""}">
-        <div class="row between"><b>${esc(r.emoji || "💬")} ${esc(r.name)}</b>${active ? `<span class="small" style="color:var(--accent2)">● Activa</span>` : ""}</div>
-        <div class="small">${r.topic ? esc(r.topic) : `<span class="muted">Sin tema</span>`}</div>
-        <div class="small muted">${n} mensajes · ${fmtDate(r.updatedAt)}</div>
-        <div class="row" style="margin-top:6px">
-          ${active ? "" : `<button class="btn btn-sm btn-primary" data-action="open-room" data-id="${r.id}">▶ Abrir</button>`}
-          <button class="btn btn-sm" data-action="dup-room" data-id="${r.id}">📑 Duplicar</button>
-          <button class="btn btn-sm btn-danger" data-action="delete-room" data-id="${r.id}">🗑️ Borrar</button>
-        </div></div>`;
-    }).join("")}`);
+  sheetTab = "salas";
+  return librarySheetHtml();
 }
 
 /* ---------------- Agentes: editor ---------------- */
@@ -1937,6 +2145,10 @@ function openAgentEditor(agent) {
     <div class="form-group"><label>Postura / enfoque</label><input id="ag-stance" class="text-input" maxlength="120" value="${esc(a.stance || "")}" /></div>
     <div class="form-group"><label>Personalidad</label><textarea id="ag-personality" class="textarea-input" rows="5" maxlength="900">${esc(a.personality || "")}</textarea>
       <span class="help">Describe a un personaje adulto.</span></div>
+    <div class="form-group"><label>🎚️ Nivel de cinismo: <span id="ag-cynicism-val">${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}</span>/100</label>
+      <input id="ag-cynicism" class="range-input" type="range" min="0" max="100" step="1" value="${Math.min(100, Math.max(0, Number.isFinite(a.cynicism) ? a.cynicism : 50))}" oninput="document.getElementById('ag-cynicism-val').textContent=this.value" />
+      <span class="help">0 = cálido y optimista · 50 = equilibrado · 100 = cínico al máximo, con guarda de estabilidad para que no derive.</span></div>
+    ${(() => { const mem = recallAgentMemory(a.name); return `<div class="form-group"><label>🧠 Memoria viva (${mem.length} recuerdos)</label>${mem.length ? mem.map((n) => `<p class="small muted">• ${esc(n)}</p>`).join("") + `<button class="btn btn-sm" data-action="forget-memory" data-name="${esc(a.name)}">🗑️ Olvidar su memoria</button>` : '<p class="small muted">Todavía no recuerda nada. Deja correr una sala y empezará a guardar lo que aprenda.</p>'}</div>`; })()}
     <div class="modal-actions">
       <button class="btn" data-action="close-modal">Cancelar</button>
       <button class="btn btn-primary" data-action="save-agent">💾 Guardar</button>
@@ -1957,6 +2169,7 @@ function saveAgentFromModal() {
     title: $("#ag-title").value.trim(),
     stance: $("#ag-stance").value.trim(),
     personality: $("#ag-personality").value.trim(),
+    cynicism: Math.min(100, Math.max(0, Number($("#ag-cynicism")?.value) || 0)),
     emoji: a.emoji,
     color: a.color,
     avatar: a.avatar || ""
@@ -2128,16 +2341,130 @@ document.addEventListener("click", (e) => {
   const r = room();
   switch (a) {
     case "close-modal": closeModal(); break;
+    case "forget-memory": {
+      if (!confirm("¿Borrar la memoria viva de " + (btn.dataset.name || "este agente") + "?")) break;
+      forgetAgentMemory(btn.dataset.name);
+      toast("🧠 Memoria borrada.");
+      closeModal();
+      break;
+    }
+    case "open-recolector": {
+      const arch = archivoListar();
+      openModal(`<h3>🕷️ Recolector web libre</h3>
+        <div class="form-group"><label>URL de la página</label><input id="rec-url" class="text-input" placeholder="https://…" /></div>
+        <div class="form-group"><label>Etiquetas (separadas por coma)</label><input id="rec-tags" class="text-input" placeholder="negocio, ideas" /></div>
+        <div class="form-group"><label>📸 O manda una captura / archivo</label><input id="rec-file" type="file" accept="image/*,.txt,.md,.js,.html,.css,.json,.csv" class="text-input" />
+        <span class="help">Captura de un programa, publicación o video: el agente la ve y te dice cómo está hecho. Archivo de texto/código: se compacta y analiza igual.</span></div>
+        <p class="small muted">Archivo local: ${arch.length} recolecta(s) guardada(s). Los agentes lo consultan antes de gastar tokens.</p>
+        ${arch.slice(0, 5).map((e) => `<p class="small muted">🗄️ ${esc(e.title || e.url)} · ${(e.tags || []).join(", ")}</p>`).join("")}
+        <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button>
+        <button class="btn btn-primary" data-action="run-recolector">🕷️ Recolectar y analizar</button></div>`);
+      break;
+    }
+    case "run-recolector": {
+      const file = $("#rec-file")?.files?.[0];
+      if (file) {
+        closeModal(); closeSheet();
+        const r2 = room();
+        if (/^image\//.test(file.type)) {
+          compressImage(file).then((img) => {
+            r2.messages.push({ id: uid("m"), role: "user", name: "Alfredo", emoji: "🧑", image: img, text: "🕷️ RECOLECTOR — Analiza esta captura como EL ANALISTA: qué se ve, qué programa/idea es, CÓMO está hecho paso a paso, qué puedo aprender y aplicar en Sala IA, y riesgos. Máximo 300 palabras.", at: Date.now() });
+            persist(); refreshAll(); toast("📸 Captura lista. Toca ▶ Iniciar y el agente la analiza.");
+          });
+        } else {
+          file.text().then((txt) => {
+            const compacto = compactarTexto(txt, 1500);
+            archivoGuardar({ url: file.name, title: file.name, tags: ["archivo"], text: compacto.slice(0, 4000) });
+            r2.messages.push({ id: uid("m"), role: "user", name: "Alfredo", emoji: "🧑", text: "🕷️ RECOLECTOR — Analiza este archivo (" + file.name + ") como EL ANALISTA: 1) Idea central, 2) Cómo funciona, 3) 5 puntos accionables, 4) Riesgos. Máximo 300 palabras.\n\n" + compacto, at: Date.now() });
+            persist(); refreshAll(); toast("📄 Archivo compactado. Toca ▶ Iniciar.");
+          });
+        }
+        break;
+      }
+      const url = ($("#rec-url")?.value || "").trim();
+      const tags = ($("#rec-tags")?.value || "").split(",").map((t) => t.trim()).filter(Boolean);
+      if (!/^https?:\/\//i.test(url)) { toast("Pega una URL válida.", "bad"); break; }
+      closeModal(); closeSheet();
+      toast("🕷️ Recolectando " + url.slice(0, 50) + "…");
+      recolectarUrl(url).then((res) => {
+        if (!res.ok) { toast("⚠️ " + (res.error || "No se pudo recolectar"), "bad"); return; }
+        const compacto = compactarTexto(res.text, 1500);
+        archivoGuardar({ url, title: res.title || url, tags, text: compacto.slice(0, 4000) });
+        const r2 = room();
+        const msg = { id: uid("m"), role: "user", name: "Alfredo", emoji: "🧑", text: "🕷️ RECOLECTOR (" + (res.tipo || "pagina") + ") — Analiza esto como EL ANALISTA (un solo agente): 1) Idea central, 2) Cómo funciona / cómo está hecho, 3) 5 puntos accionables, 4) Oportunidad oculta, 5) Riesgos. Máximo 300 palabras. Fuente: " + url + "\n\n" + compacto, at: Date.now() };
+        if (res.image) msg.image = res.image;
+        r2.messages.push(msg);
+        persist(); refreshAll();
+        toast("✅ Recolectado y compactado (" + compacto.split(" ").length + " palabras). Toca ▶ Iniciar y un agente lo analiza.");
+      }).catch((e) => toast("⚠️ " + (e.message || e), "bad"));
+      break;
+    }
+    case "self-eval": {
+      const rooms = state.rooms || [];
+      const agents = rooms.flatMap((r) => r.agents || []);
+      const dels = rooms.reduce((n, r) => n + (r.deliverables || []).length, 0);
+      const msgs = rooms.reduce((n, r) => n + (r.messages || []).length, 0);
+      const mem = agentMemoryStats();
+      const keys = countConfiguredKeys();
+      const flojo = [];
+      if (!keys.total) flojo.push("Sin llaves: los agentes no pueden contestar de verdad.");
+      if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
+      if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
+      if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.23</h3>
+        <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
+        <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
+        <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>
+        <p class="small"><b>Qué sigue flojo:</b></p>
+        ${flojo.length ? flojo.map((f) => `<p class="small muted">• ${esc(f)}</p>`).join("") : '<p class="small muted">Nada grave: la casa está completa y trabajando. Siguiente nivel: merge a la principal.</p>'}
+        <div class="modal-actions"><button class="btn btn-primary" data-action="close-modal">Entendido</button></div>`);
+      break;
+    }
     case "close-sheet": closeSheet(); break;
-    case "open-settings": openSheet("settings", btn.dataset.tab || sheetTab || "sala"); break;
-    case "open-pizarra": openSheet("pizarra", btn.dataset.tab || (sheetTab === "semillas" ? "semillas" : "pizarra")); break;
-    case "open-rooms": openSheet("rooms"); break;
-    case "open-ensayo": openEnsayo(); break;
-    case "open-camino": openCamino(); break;
+    case "open-home": openSheet("home"); break;
+    case "open-create": openSheet("create"); break;
+    case "open-library": openSheet("library", btn.dataset.tab || "salas"); break;
+    case "open-general": openSheet("general", btn.dataset.tab || "apis"); break;
+    case "open-room-settings": openSheet("room-settings", btn.dataset.tab || "sala"); break;
+    case "open-room-menu": openSheet("room-menu"); break;
+    case "create-preset": {
+      createDraft.topic = $("#create-topic")?.value || createDraft.topic;
+      createDraft.preset = btn.dataset.preset || "blanco";
+      renderSheet();
+      break;
+    }
+    case "create-room-flow": {
+      stopLoop(loop.status !== "idle" || loop.busy ? "⏹ Detenido (abriste otra sala)" : "");
+      createDraft.topic = ($("#create-topic")?.value || "").trim().slice(0, 300);
+      const nr = createRoomFromPreset(createDraft.preset || "blanco");
+      const same = state.rooms.filter((x) => x.presetId === nr.presetId).length;
+      if (same) nr.name = `${nr.name} ${same + 1}`;
+      nr.topic = createDraft.topic;
+      state.rooms.push(nr);
+      state.activeRoomId = nr.id;
+      createDraft.topic = "";
+      persist();
+      closeSheet();
+      refreshAll();
+      toast(`✨ Nueva sala: ${nr.name}. Toca ▶ Iniciar cuando quieras.`, "ok");
+      break;
+    }
+    case "create-ensayo": openEnsayo("new"); break;
+    case "create-camino": openCamino("new"); break;
+    case "open-settings": {
+      const tab = btn.dataset.tab || "sala";
+      if (tab === "llaves" || tab === "mas" || tab === "apis") openSheet("general", "apis");
+      else openSheet("room-settings", tab);
+      break;
+    }
+    case "open-pizarra": openSheet("pizarra", btn.dataset.tab || "pizarra"); break;
+    case "open-rooms": openSheet("library", "salas"); break;
+    case "open-ensayo": openEnsayo("new"); break;
+    case "open-camino": openCamino("new"); break;
     case "camino-start": startCamino(); break;
     case "camino-stop": if (caminoAbort) { caminoAbort.abort(); toast("⏹ Deteniendo el camino…"); } break;
-    case "camino-new": caminoCurrentId = null; renderSheet(); break;
-    case "camino-open": caminoCurrentId = btn.dataset.id; renderSheet(); break;
+    case "camino-new": caminoCurrentId = null; caminoView = "new"; renderSheet(); break;
+    case "camino-open": caminoCurrentId = btn.dataset.id; caminoView = "detail"; if (sheetKind !== "camino") openSheet("camino"); else renderSheet(); break;
     case "camino-draft-add": { captureCaminoDrafts(); caminoDraft.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); renderSheet(); const d = document.querySelector(".cam-draft-factors"); if (d) d.open = true; break; }
     case "camino-add-factor": { const c = getCamino(state, btn.dataset.id); if (!c || caminoBusy) break; const fs = readCaminoFactorInputs("saved"); if (fs) c.factors = fs; c.factors.push({ name: "Factor nuevo", weight: 1, chance: 0.5, source: "tuyo" }); persist(); renderSheet(); break; }
     case "camino-save-factors": saveCaminoFactors(btn.dataset.id); break;
@@ -2153,12 +2480,12 @@ document.addEventListener("click", (e) => {
     }
     case "camino-copy": { const c = getCamino(state, btn.dataset.id); if (c) copyText(caminoToText(c), "📋 Camino copiado."); break; }
     case "camino-share": { const c = getCamino(state, btn.dataset.id); if (!c) break; const txt = caminoToText(c); shareText("🧭 El Camino — Sala IA", txt).then((ok) => { if (!ok) copyText(txt, "📋 Tu cel no deja compartir directo; se copió."); }); break; }
-    case "camino-del": { const c = getCamino(state, btn.dataset.id); if (!c || (caminoBusy && caminoRunningId === c.id)) break; if (!confirm("¿Borrar este camino?")) break; state.caminos = ensureCaminos(state).filter((x) => x.id !== c.id); if (caminoCurrentId === c.id) caminoCurrentId = null; persist(); renderSheet(); toast("🗑️ Camino borrado."); break; }
+    case "camino-del": { const c = getCamino(state, btn.dataset.id); if (!c || (caminoBusy && caminoRunningId === c.id)) break; if (!confirm("¿Borrar este camino?")) break; state.caminos = ensureCaminos(state).filter((x) => x.id !== c.id); if (caminoCurrentId === c.id) { caminoCurrentId = null; caminoView = "library"; } persist(); if (sheetKind === "library") renderSheet(); else openSheet("library", "caminos"); toast("🗑️ Camino borrado."); break; }
     case "ensayo-start": startEnsayo(); break;
     case "ensayo-reply": replyEnsayo(); break;
     case "ensayo-finish": finishEnsayo(); break;
-    case "ensayo-new": ensayoCurrentId = null; ensayoDraft = ""; ensayoReplyDraft = ""; renderSheet(); break;
-    case "ensayo-open": ensayoCurrentId = btn.dataset.id; renderSheet(); break;
+    case "ensayo-new": ensayoCurrentId = null; ensayoView = "new"; ensayoDraft = ""; ensayoReplyDraft = ""; renderSheet(); break;
+    case "ensayo-open": ensayoCurrentId = btn.dataset.id; ensayoView = "detail"; if (sheetKind !== "ensayo") openSheet("ensayo"); else renderSheet(); break;
     case "ensayo-example": {
       const ta = $("#ensayo-plan");
       if (ta) { ta.value = btn.dataset.text || ""; ensayoDraft = ta.value; ta.focus(); }
@@ -2186,7 +2513,7 @@ document.addEventListener("click", (e) => {
       if (!e || ensayoBusy) break;
       if (!confirm("¿Borrar este ensayo?")) break;
       state.ensayos = ensureEnsayos(state).filter((x) => x.id !== e.id);
-      if (ensayoCurrentId === e.id) ensayoCurrentId = null;
+      if (ensayoCurrentId === e.id) { ensayoCurrentId = null; ensayoView = "library"; }
       persist();
       renderSheet();
       toast("🗑️ Ensayo borrado.");
@@ -2366,7 +2693,7 @@ document.addEventListener("click", (e) => {
       if (!confirm(`¿Borrar la sala “${src.name}”?`)) break;
       if (src.id === state.activeRoomId) stopLoop("");
       state.rooms = state.rooms.filter((x) => x.id !== src.id);
-      if (!state.rooms.length) state.rooms.push(createRoomFromPreset("barrio"));
+      if (!state.rooms.length) state.rooms.push(createRoomFromPreset("blanco"));
       if (!state.rooms.some((x) => x.id === state.activeRoomId)) state.activeRoomId = state.rooms[0].id;
       persist();
       refreshAll();
@@ -2378,6 +2705,7 @@ document.addEventListener("click", (e) => {
       if (name && name.trim()) {
         r.name = name.trim().slice(0, 40);
         persist();
+        updateHeader();
         renderSheet();
       }
       break;
@@ -2460,12 +2788,12 @@ document.addEventListener("click", (e) => {
       toast("🤖 Modo Autónomo activado. Toca ▶ Iniciar.");
       break;
     case "copy-deliv": {
-      const d = (r.deliverables || []).find((x) => x.id === btn.dataset.id);
+      const d = state.rooms.flatMap((x) => x.deliverables || []).find((x) => x.id === btn.dataset.id);
       if (d) copyText(d.content, "📋 Entregable copiado.");
       break;
     }
     case "dl-deliv": {
-      const d = (r.deliverables || []).find((x) => x.id === btn.dataset.id);
+      const d = state.rooms.flatMap((x) => x.deliverables || []).find((x) => x.id === btn.dataset.id);
       if (!d) break;
       const base = safeName(d.title) || "entregable";
       if (btn.dataset.fmt === "html") {
@@ -2492,6 +2820,13 @@ document.addEventListener("click", (e) => {
     case "test-keys": runKeyTest(); break;
     case "backup-export": downloadText(`sala-ia-respaldo-${new Date().toISOString().slice(0, 10)}.json`, exportBackup(state), "application/json"); break;
   }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("#lightbox").classList.contains("hidden")) { $("#lightbox").classList.add("hidden"); return; }
+  if (!$("#modal").classList.contains("hidden")) { closeModal(); return; }
+  if (sheetKind) closeSheet();
 });
 
 window.addEventListener("pagehide", () => persist());
