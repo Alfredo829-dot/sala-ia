@@ -26,7 +26,7 @@ check("sintaxis sw.js", () => { execFileSync(process.execPath, ["--check", join(
 // 2) Funciones intocables siguen presentes (nadie quita nada en un parche)
 const templates = read("js/templates.js"), engine = read("js/engine.js"), ui = read("js/ui.js"), sw = read("sw.js");
 check("Libertad sin restricciones presente", () => must(templates.includes("Libertad sin restricciones"), "desapareció el modo Libertad"));
-check("Taller Interno GENERADOR/OPTIMIZADOR", () => must(templates.includes("GENERADOR") && templates.includes("OPTIMIZADOR"), "falta el dúo del Taller"));
+check("Pura Sala Libre con araña", () => must(templates.includes("Sala Libre") && !templates.includes("Arquitectura de Enjambre"), "debe quedar solo Sala Libre"));
 check("slider de cinismo", () => must(ui.includes("ag-cynicism") && engine.includes("cynicismInstruction"), "falta el slider de cinismo"));
 check("smartBuffer de contexto", () => must(engine.includes("function smartBuffer"), "falta smartBuffer"));
 check("validador de intención", () => must(engine.includes("function filterIntent") && engine.includes("function calculateEntropy"), "falta filterIntent"));

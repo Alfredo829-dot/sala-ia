@@ -37,7 +37,7 @@ let sheetKind = null; // home | create | library | general | room-settings | roo
 let sheetTab = "salas";
 let lastSheetFocus = null;
 let lastModalFocus = null;
-let createDraft = { topic: "", preset: "barrio" };
+let createDraft = { topic: "", preset: "blanco" };
 let ensayoView = "new"; // new | library | detail
 let caminoView = "new"; // new | library | detail
 let pendingImage = null; // dataURL comprimida
@@ -1164,7 +1164,7 @@ function plantSeed(seed, inCurrentRoom = false) {
     r.updatedAt = Date.now();
   } else {
     const cur = room();
-    const nr = createRoomFromPreset(cur.presetId || "barrio", `${cur.name}`);
+    const nr = createRoomFromPreset(cur.presetId || "blanco", `${cur.name}`);
     nr.topic = seed.topic || "";
     nr.mode = cur.mode || nr.mode;
     nr.length = cur.length || nr.length;
@@ -1716,7 +1716,7 @@ function homeSheetHtml() {
 }
 
 function createSheetHtml() {
-  const preset = ROOM_PRESETS[createDraft.preset] || ROOM_PRESETS.barrio;
+  const preset = ROOM_PRESETS[createDraft.preset] || ROOM_PRESETS.blanco;
   const body = `
     <p class="sheet-intro">Empieza aquí, sin buscar la puerta.</p>
     <section class="card create-hero" aria-labelledby="create-chat-h">
@@ -1956,7 +1956,7 @@ function appSettingsHtml() {
       <p class="small muted">Sala IA se mira al espejo: salas, agentes con memoria viva, entregables, caminos y qué sigue flojo.</p>
       <button class="btn" data-action="self-eval">🪞 Evaluarme</button></div>
     <div class="card"><h3>🎨 Generador de imágenes de la casa</h3><p class="small muted">Hecho por nosotros: Casual Photo, Square, 4 imágenes, sin filtro PG-13 y anti-deformaciones.</p><a class="btn" href="./generador.html" target="_blank" rel="noopener">🎨 Abrir generador</a></div>
-    <div class="card"><h3>ℹ️ Sala IA v4.9.22</h3>
+    <div class="card"><h3>ℹ️ Sala IA v4.9.23</h3>
       <p class="small muted">Casa ordenada: crea desde ＋, encuentra todo en Biblioteca, configura lo general en Ajustes generales y lo de cada plática dentro de su sala.</p></div>`;
 }
 
@@ -2411,7 +2411,7 @@ document.addEventListener("click", (e) => {
       if (!mem.length) flojo.push("Memoria viva vacía: deja correr una sala y los agentes empezarán a recordar.");
       if (!(state.caminos || []).length) flojo.push("Ningún Camino corrido todavía.");
       if (!dels) flojo.push("Cero entregables: el Taller aún no deja parches completos.");
-      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.22</h3>
+      openModal(`<h3>🪞 Autoevaluación — Sala IA v4.9.23</h3>
         <p class="small">🏠 Salas: <b>${rooms.length}</b> · 💬 Mensajes: <b>${msgs}</b> · 🤖 Agentes: <b>${agents.length}</b></p>
         <p class="small">🧠 Memoria viva: <b>${mem.length} agentes</b> con <b>${mem.reduce((n, x) => n + x.notes, 0)} recuerdos</b>${mem.length ? " (" + mem.map((x) => esc(x.name) + ": " + x.notes).join(", ") + ")" : ""}</p>
         <p class="small">📦 Entregables: <b>${dels}</b> · 🧭 Caminos: <b>${(state.caminos || []).length}</b> · 🌱 Semillas: <b>${(state.seeds || []).length}</b> · 🔑 Llaves: <b>${keys.total}</b></p>
@@ -2429,14 +2429,14 @@ document.addEventListener("click", (e) => {
     case "open-room-menu": openSheet("room-menu"); break;
     case "create-preset": {
       createDraft.topic = $("#create-topic")?.value || createDraft.topic;
-      createDraft.preset = btn.dataset.preset || "barrio";
+      createDraft.preset = btn.dataset.preset || "blanco";
       renderSheet();
       break;
     }
     case "create-room-flow": {
       stopLoop(loop.status !== "idle" || loop.busy ? "⏹ Detenido (abriste otra sala)" : "");
       createDraft.topic = ($("#create-topic")?.value || "").trim().slice(0, 300);
-      const nr = createRoomFromPreset(createDraft.preset || "barrio");
+      const nr = createRoomFromPreset(createDraft.preset || "blanco");
       const same = state.rooms.filter((x) => x.presetId === nr.presetId).length;
       if (same) nr.name = `${nr.name} ${same + 1}`;
       nr.topic = createDraft.topic;
@@ -2693,7 +2693,7 @@ document.addEventListener("click", (e) => {
       if (!confirm(`¿Borrar la sala “${src.name}”?`)) break;
       if (src.id === state.activeRoomId) stopLoop("");
       state.rooms = state.rooms.filter((x) => x.id !== src.id);
-      if (!state.rooms.length) state.rooms.push(createRoomFromPreset("barrio"));
+      if (!state.rooms.length) state.rooms.push(createRoomFromPreset("blanco"));
       if (!state.rooms.some((x) => x.id === state.activeRoomId)) state.activeRoomId = state.rooms[0].id;
       persist();
       refreshAll();

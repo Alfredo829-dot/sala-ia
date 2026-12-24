@@ -907,3 +907,12 @@ body.kb-open .dock { bottom: calc(var(--dock-bottom) + 4px); padding-bottom: 8px
 }
 
 .range-input{width:100%;accent-color:var(--accent,#8b5cf6);height:32px;cursor:pointer}
+
+/* v4.9.23 — casa renovada: pura Sala Libre con araña */
+body{background:radial-gradient(1200px 600px at 80% -10%,rgba(139,92,246,.28),transparent 60%),radial-gradient(900px 500px at -10% 110%,rgba(56,189,248,.18),transparent 60%),var(--bg,#0b0b12)}
+.dock{backdrop-filter:blur(14px);background:rgba(18,18,28,.82);border:1px solid rgba(167,139,250,.35);box-shadow:0 -8px 32px rgba(0,0,0,.45),0 0 24px rgba(139,92,246,.18)}
+.cbtn-spider{background:linear-gradient(135deg,#7c3aed,#db2777);color:#fff;border:none;box-shadow:0 4px 14px rgba(219,39,119,.45)}
+.cbtn-spider:active{transform:scale(.92)}
+.dbtn-primary{background:linear-gradient(135deg,#8b5cf6,#ec4899);border:none;color:#fff;box-shadow:0 6px 18px rgba(236,72,153,.4)}
+.msg{border:1px solid rgba(167,139,250,.18);box-shadow:0 4px 16px rgba(0,0,0,.28)}
+.preset.active{border-color:#ec4899;box-shadow:0 0 0 2px rgba(236,72,153,.35),0 8px 22px rgba(0,0,0,.35)}

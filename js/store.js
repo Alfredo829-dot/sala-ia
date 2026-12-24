@@ -25,7 +25,7 @@ function makeAgent(a) {
 }
 
 export function createRoomFromPreset(presetId, customName = "") {
-  const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.barrio;
+  const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.blanco;
   const now = Date.now();
   return {
     id: uid("sala"),
@@ -59,7 +59,7 @@ export function newAgentFrom(data = {}) {
 }
 
 function defaultState() {
-  const room = createRoomFromPreset("barrio");
+  const room = createRoomFromPreset("blanco");
   return { version: 1, activeRoomId: room.id, rooms: [room], seeds: [], ensayos: [], caminos: [] };
 }
 
